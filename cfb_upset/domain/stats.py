@@ -19,6 +19,11 @@ resamples **seasons** (clusters), as required by §8.2. Single-season splits
 is no between-season variation to resample. The RNG is seeded, so repeated runs
 over the same rows produce the same interval. BH-FDR (P6.2) is deliberately not
 applied here: this module computes raw effects and raw p-values only.
+
+P6.3 adds the dev-season stability check: §8.2 requires the RD sign to hold in
+at least 2 of the 3 dev seasons. ``dev_season_stability`` computes a per-season
+RD and embeds the verdict in ``diagnostics["stability"]``; single-season splits
+report it as not applicable rather than unstable.
 """
 
 from __future__ import annotations
@@ -40,6 +45,9 @@ DEFAULT_RESAMPLES = 2000
 DEFAULT_SEED = 20260101
 DEFAULT_CONFIDENCE = 0.95
 Z_95 = 1.959963984540054
+
+# §8.2: the RD sign must hold in at least 2 of the 3 dev seasons.
+STABILITY_REQUIRED_SEASONS = 2
 
 # §8.2 support minimums. These are reported in diagnostics; enforcement belongs
 # to the promotion engine (P6.4) so P6.1 can describe underpowered specs.
@@ -399,6 +407,134 @@ def _adjusted_design(
 
 
 @dataclass(frozen=True)
+class SeasonEffect:
+    """Risk difference for one season, used by the §8.2 stability check."""
+
+    season: int
+    n: int
+    positives: int
+    upsets: int
+    risk_diff: float | None
+
+    @property
+    def sign(self) -> int:
+        """+1, -1, or 0 (a zero/undefined RD has no sign)."""
+
+        if self.risk_diff is None or self.risk_diff == 0.0:
+            return 0
+        return 1 if self.risk_diff > 0.0 else -1
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "season": self.season,
+            "n": self.n,
+            "positives": self.positives,
+            "upsets": self.upsets,
+            "risk_diff": self.risk_diff,
+            "sign": self.sign,
+        }
+
+
+@dataclass(frozen=True)
+class StabilityResult:
+    """§8.2 sign stability across the dev seasons.
+
+    A spec is sign-stable when at least ``required`` seasons share the same
+    non-zero RD sign. Validation/test contain a single season, so there is no
+    between-season stability to assess: ``applicable`` is ``False`` and
+    ``stable`` is ``None`` rather than a misleading ``False``.
+    """
+
+    required: int
+    seasons: tuple[SeasonEffect, ...]
+    positive_seasons: int
+    negative_seasons: int
+    defined_seasons: int
+    stable: bool | None
+
+    @property
+    def applicable(self) -> bool:
+        return len(self.seasons) >= 2
+
+    @property
+    def summary(self) -> str:
+        if not self.applicable:
+            return f"n/a ({len(self.seasons)} season)"
+        if self.stable is None:
+            return "n/a (no defined RD)"
+        if self.stable:
+            if self.positive_seasons >= self.required:
+                return f"{self.positive_seasons}/{len(self.seasons)} +"
+            return f"{self.negative_seasons}/{len(self.seasons)} -"
+        undefined = len(self.seasons) - self.defined_seasons
+        detail = f"{self.positive_seasons}+/{self.negative_seasons}-"
+        if undefined:
+            detail += f"/{undefined}?"
+        return f"unstable ({detail})"
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "applicable": self.applicable,
+            "required": self.required,
+            "stable": self.stable,
+            "summary": self.summary,
+            "positive_seasons": self.positive_seasons,
+            "negative_seasons": self.negative_seasons,
+            "defined_seasons": self.defined_seasons,
+            "seasons": [effect.as_dict() for effect in self.seasons],
+        }
+
+
+def dev_season_stability(
+    observations: list[Observation],
+    *,
+    required: int = STABILITY_REQUIRED_SEASONS,
+) -> StabilityResult:
+    """Compute per-season RD signs and the §8.2 stability verdict.
+
+    Seasons are the resampling unit, so this reuses the same grouping as the
+    cluster bootstrap. A season with an empty exposure group has an undefined
+    RD and cannot contribute a sign.
+    """
+
+    if required <= 0:
+        raise ValueError("required must be positive")
+
+    grouped: dict[int, list[Observation]] = {}
+    for item in observations:
+        grouped.setdefault(item.season, []).append(item)
+
+    seasons = tuple(
+        SeasonEffect(
+            season=season,
+            n=table.n,
+            positives=table.positives,
+            upsets=table.upsets,
+            risk_diff=table.risk_diff,
+        )
+        for season in sorted(grouped)
+        for table in (Contingency.from_observations(grouped[season]),)
+    )
+
+    positive = sum(1 for effect in seasons if effect.sign > 0)
+    negative = sum(1 for effect in seasons if effect.sign < 0)
+    defined = positive + negative
+    if len(seasons) < 2:
+        stable: bool | None = None
+    else:
+        stable = positive >= required or negative >= required
+
+    return StabilityResult(
+        required=required,
+        seasons=seasons,
+        positive_seasons=positive,
+        negative_seasons=negative,
+        defined_seasons=defined,
+        stable=stable,
+    )
+
+
+@dataclass(frozen=True)
 class SpecEffect:
     """P6.1 effect estimate for one spec version on one split."""
 
@@ -421,6 +557,7 @@ class SpecEffect:
     p_value: float | None
     method: str
     diagnostics: dict[str, Any] = field(default_factory=dict)
+    stability: StabilityResult | None = None
 
     @property
     def odds_ratio(self) -> float | None:
@@ -481,9 +618,10 @@ def analyse_spec(
     seed: int = DEFAULT_SEED,
     confidence: float = DEFAULT_CONFIDENCE,
 ) -> SpecEffect:
-    """Compute RD, its cluster-bootstrap CI, raw/adjusted OR, and the LR test."""
+    """Compute RD, cluster-bootstrap CI, raw/adjusted OR, LR test, and stability."""
 
     table = Contingency.from_observations(observations)
+    stability = dev_season_stability(observations)
     bootstrap = cluster_bootstrap_risk_difference(
         observations,
         point=table.risk_diff,
@@ -552,6 +690,7 @@ def analyse_spec(
         },
         "adjusted_n": adjusted_n,
         "adjusted_model_converged": model_converged,
+        "stability": stability.as_dict(),
         "support": {
             "min_evaluable": MIN_EVALUABLE,
             "min_positives": MIN_POSITIVES,
@@ -580,6 +719,7 @@ def analyse_spec(
         p_value=p_value,
         method=method,
         diagnostics=diagnostics,
+        stability=stability,
     )
 
 
@@ -607,6 +747,18 @@ class StatsRunResult:
             1 for effect in self.effects if effect.ci_low is not None and effect.ci_low > 0.0
         )
 
+    @property
+    def stable_specs(self) -> int:
+        """Dev-split specs whose RD sign holds in ≥2 of 3 seasons."""
+
+        return sum(
+            1
+            for effect in self.effects
+            if effect.split is DatasetSplit.DEV
+            and effect.stability is not None
+            and effect.stability.stable is True
+        )
+
     def as_dict(self) -> dict[str, Any]:
         return {
             "generated_at": self.generated_at.isoformat(),
@@ -616,6 +768,7 @@ class StatsRunResult:
             "specs": self.specs,
             "splits": self.splits,
             "positive_lower_bounds": self.positive_lower_bounds,
+            "stable_specs": self.stable_specs,
             "effects": [
                 {
                     "spec_id": effect.spec_id,
@@ -636,6 +789,7 @@ class StatsRunResult:
                     "p_value": effect.p_value,
                     "p_value_lr": effect.p_value_lr,
                     "p_value_raw": effect.p_value_raw,
+                    "stability": effect.stability.as_dict() if effect.stability else None,
                     "method": effect.method,
                     "diagnostics": effect.diagnostics,
                 }
@@ -645,7 +799,7 @@ class StatsRunResult:
 
     def to_markdown(self) -> str:
         lines = [
-            f"# P6.1 stats report — {self.generated_at.strftime('%Y-%m-%d %H:%M UTC')}",
+            f"# P6 stats report — {self.generated_at.strftime('%Y-%m-%d %H:%M UTC')}",
             "",
             f"- feature version: `{self.feature_version}`",
             f"- specs: {self.specs} · splits: {self.splits} · results: {len(self.effects)}",
@@ -654,14 +808,17 @@ class StatsRunResult:
             f"single-season splits), seed `{self.seed}`",
             "- exposure: `holds` = precondition TRUE; outcome: game upset",
             "- positive lower bounds: " f"{self.positive_lower_bounds} / {len(self.effects)}",
+            f"- dev sign-stable specs (≥{STABILITY_REQUIRED_SEASONS} of 3 seasons): "
+            f"{self.stable_specs} / {self.specs}",
             "- q-values are not computed here; BH-FDR is P6.2.",
             "",
             "## Results",
             "",
-            "| spec | v | split | n | holds | upsets | RD | 95% CI | raw OR | adj OR (95% CI) | LR p |",
-            "| --- | ---: | --- | ---: | ---: | ---: | ---: | --- | ---: | --- | ---: |",
+            "| spec | v | split | n | holds | upsets | RD | 95% CI | raw OR | adj OR (95% CI) | stability | LR p |",
+            "| --- | ---: | --- | ---: | ---: | ---: | ---: | --- | ---: | --- | --- | ---: |",
         ]
         for effect in self.effects:
+            stability = effect.stability.summary if effect.stability is not None else "—"
             lines.append(
                 f"| `{effect.spec_id}` | {effect.spec_version} | {effect.split.value} | "
                 f"{effect.n} | {effect.positives} | {effect.upsets} | "
@@ -669,10 +826,10 @@ class StatsRunResult:
                 f"{_fmt(effect.odds_ratio_raw)} | "
                 f"{_fmt(effect.odds_ratio_adjusted)} "
                 f"{_interval(effect.adjusted_ci_low, effect.adjusted_ci_high)} | "
-                f"{_fmt(effect.p_value_lr, digits=4)} |"
+                f"{stability} | {_fmt(effect.p_value_lr, digits=4)} |"
             )
         if not self.effects:
-            lines.append("| — | — | — | 0 | 0 | 0 | — | — | — | — | — |")
+            lines.append("| — | — | — | 0 | 0 | 0 | — | — | — | — | — | — |")
         return "\n".join(lines).rstrip() + "\n"
 
 
@@ -716,14 +873,18 @@ __all__ = [
     "MIN_ADJUSTED",
     "MIN_EVALUABLE",
     "MIN_POSITIVES",
+    "STABILITY_REQUIRED_SEASONS",
     "BootstrapResult",
     "Contingency",
     "LogisticFit",
     "Observation",
+    "SeasonEffect",
     "SpecEffect",
+    "StabilityResult",
     "StatsRunResult",
     "analyse_spec",
     "cluster_bootstrap_risk_difference",
+    "dev_season_stability",
     "fit_logistic",
     "write_stats_report",
 ]

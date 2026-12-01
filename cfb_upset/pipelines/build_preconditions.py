@@ -226,7 +226,7 @@ _SPLIT_SEASONS: dict[DatasetSplit, tuple[int, ...]] = {
 
 
 def build_validate_stage(args: argparse.Namespace) -> int:
-    """P6.1: estimate RD/OR/LR for every active spec on each chronological split."""
+    """P6.1/P6.3: estimate RD/OR/LR and dev stability for every active spec."""
 
     clock = SystemClock()
     database = Database(args.db)
@@ -302,6 +302,7 @@ def _print_stats_summary(result: StatsRunResult, markdown: Path, payload: Path) 
         f"positive RD lower bounds: {result.positive_lower_bounds}/{len(result.effects)}"
         f" · seed: {result.seed}"
     )
+    print(f"dev sign-stable specs: {result.stable_specs}/{result.specs}")
     print(f"report: {markdown} · {payload}")
 
 

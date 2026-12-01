@@ -24,6 +24,11 @@ Key packages observed on 2026-11-22:
 | `ruff` | 0.17.2 |
 | `black` | 25.12.0 |
 
+> **P6 note (2026-12-01):** `statsmodels` is declared in `requirements.txt` but was **not** part of
+> the course image (neither was its dependency `patsy`). Install it into `ads_5984` before P6.2:
+> `pip install "statsmodels>=0.14,<1"` (verified with `statsmodels` 0.15.0, `patsy` 1.0.3). The rest
+> of the P6 stack (`chromadb` 1.1.1, `qwen3-embedding:8b` via Ollama) is already present.
+
 The base Anaconda interpreter (`/opt/anaconda3/bin/python`, Python 3.13.5) can run the offline
 tests but does **not** have `chromadb`. Running the capability probe there produces a false
 `chromadb import FAIL`; use `ads_5984` for the probe, the app, and any final evidence.

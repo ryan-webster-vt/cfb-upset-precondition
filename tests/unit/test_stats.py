@@ -1,7 +1,8 @@
-"""P6.1 statistics: RD, cluster bootstrap, raw/adjusted OR, and the LR test."""
+"""P6.1/P6.3 statistics: RD, cluster bootstrap, OR, LR test, and stability."""
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -18,10 +19,12 @@ from cfb_upset.contracts import (
     TeamInfo,
 )
 from cfb_upset.domain.stats import (
+    STABILITY_REQUIRED_SEASONS,
     Contingency,
     Observation,
     analyse_spec,
     cluster_bootstrap_risk_difference,
+    dev_season_stability,
     fit_logistic,
 )
 from cfb_upset.pipelines.build_preconditions import main
@@ -143,6 +146,80 @@ def test_cluster_bootstrap_rejects_bad_arguments() -> None:
         cluster_bootstrap_risk_difference([], resamples=0)
     with pytest.raises(ValueError):
         cluster_bootstrap_risk_difference([], confidence=1.5)
+
+
+# --- dev-season stability --------------------------------------------------
+
+
+def _season_rows(season: int, *, holds_upsets: int, not_upsets: int) -> list[Observation]:
+    return [obs(f"{season}-h{i}", season, True, i < holds_upsets) for i in range(10)] + [
+        obs(f"{season}-n{i}", season, False, i < not_upsets) for i in range(10)
+    ]
+
+
+def test_dev_season_stability_flags_two_of_three_positive_seasons() -> None:
+    rows = (
+        _season_rows(2021, holds_upsets=6, not_upsets=2)  # +0.4
+        + _season_rows(2022, holds_upsets=3, not_upsets=1)  # +0.2
+        + _season_rows(2023, holds_upsets=1, not_upsets=5)  # -0.4
+    )
+
+    result = dev_season_stability(rows)
+
+    assert result.applicable is True
+    assert result.required == STABILITY_REQUIRED_SEASONS
+    assert [effect.season for effect in result.seasons] == [2021, 2022, 2023]
+    assert result.positive_seasons == 2
+    assert result.negative_seasons == 1
+    assert result.stable is True
+    assert result.summary == "2/3 +"
+
+
+def test_dev_season_stability_is_not_applicable_for_a_single_season() -> None:
+    rows = _season_rows(2024, holds_upsets=6, not_upsets=2)
+
+    result = dev_season_stability(rows)
+
+    assert result.applicable is False
+    assert result.stable is None
+    assert result.summary.startswith("n/a")
+
+
+def test_dev_season_stability_needs_two_matching_signs() -> None:
+    rows = (
+        _season_rows(2021, holds_upsets=6, not_upsets=2)  # +0.4
+        + _season_rows(2022, holds_upsets=2, not_upsets=6)  # -0.4
+        + _season_rows(2023, holds_upsets=4, not_upsets=4)  # 0.0
+    )
+
+    result = dev_season_stability(rows)
+
+    assert result.stable is False
+    assert result.positive_seasons == 1
+    assert result.negative_seasons == 1
+    assert result.defined_seasons == 2
+    assert result.summary.startswith("unstable")
+
+
+def test_analyse_spec_embeds_stability_in_diagnostics() -> None:
+    rows = (
+        _season_rows(2021, holds_upsets=6, not_upsets=2)
+        + _season_rows(2022, holds_upsets=3, not_upsets=1)
+        + _season_rows(2023, holds_upsets=1, not_upsets=5)
+    )
+
+    effect = analyse_spec(
+        rows,
+        spec_id="spec-stable",
+        spec_version=1,
+        split=DatasetSplit.DEV,
+        resamples=50,
+    )
+
+    assert effect.stability is not None
+    assert effect.stability.stable is True
+    assert effect.diagnostics["stability"]["summary"] == "2/3 +"
+    assert effect.diagnostics["stability"]["seasons"][0]["season"] == 2021
 
 
 # --- logistic model --------------------------------------------------------
@@ -502,8 +579,14 @@ def test_validate_stage_writes_per_split_stats(tmp_path: Path, capsys) -> None:
     assert {row["split"] for row in stored} == {"dev", "validation", "test"}
     assert all(row["n"] > 0 for row in stored)
     assert all(row["method"].startswith("cluster_bootstrap_rd") for row in stored)
+    diagnostics = {row["split"]: json.loads(row["diagnostics_json"]) for row in stored}
+    assert diagnostics["dev"]["stability"]["applicable"] is True
+    assert diagnostics["dev"]["stability"]["stable"] is True
+    assert diagnostics["validation"]["stability"]["applicable"] is False
+    assert diagnostics["test"]["stability"]["applicable"] is False
     output = capsys.readouterr().out
     assert "specs: 1 · splits: 3 · results: 3" in output
+    assert "dev sign-stable specs: 1/1" in output
     assert len(list(report_dir.glob("stats_*.md"))) == 1
     assert len(list(report_dir.glob("stats_*.json"))) == 1
 
