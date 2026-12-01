@@ -23,6 +23,7 @@ from cfb_upset.domain.stats import (
     Contingency,
     Observation,
     analyse_spec,
+    benjamini_hochberg,
     cluster_bootstrap_risk_difference,
     dev_season_stability,
     fit_logistic,
@@ -220,6 +221,64 @@ def test_analyse_spec_embeds_stability_in_diagnostics() -> None:
     assert effect.stability.stable is True
     assert effect.diagnostics["stability"]["summary"] == "2/3 +"
     assert effect.diagnostics["stability"]["seasons"][0]["season"] == 2021
+
+
+# --- Benjamini–Hochberg ----------------------------------------------------
+
+
+def test_benjamini_hochberg_hand_computed() -> None:
+    q_values = benjamini_hochberg([0.01, 0.02, 0.03, 0.04, 0.05])
+
+    assert q_values == pytest.approx([0.05, 0.05, 0.05, 0.05, 0.05])
+
+
+def test_benjamini_hochberg_ignores_missing_p_values() -> None:
+    q_values = benjamini_hochberg([0.01, None, 0.04])
+
+    assert q_values[0] == pytest.approx(0.02)
+    assert q_values[1] is None
+    assert q_values[2] == pytest.approx(0.04)
+
+
+def test_benjamini_hochberg_is_monotone_in_p() -> None:
+    p_values = [0.001, 0.2, 0.9, 0.5]
+    q_values = benjamini_hochberg(p_values)
+
+    pairs = sorted((p, q) for p, q in zip(p_values, q_values, strict=True) if q is not None)
+    qs = [q for _, q in pairs]
+    assert qs == sorted(qs)
+    assert all(0.0 <= value <= 1.0 for value in qs)
+
+
+def test_benjamini_hochberg_matches_statsmodels_on_random_vectors() -> None:
+    statsmodels = pytest.importorskip("statsmodels.stats.multitest")
+    rng = np.random.default_rng(2026)
+    worst = 0.0
+    for _ in range(1000):
+        size = int(rng.integers(1, 41))
+        p_values = rng.random(size)
+        ours = benjamini_hochberg(list(p_values))
+        expected = statsmodels.multipletests(p_values, method="fdr_bh")[1]
+        worst = max(
+            worst,
+            max(abs(float(a) - float(b)) for a, b in zip(ours, expected, strict=True)),
+        )
+    assert worst < 1e-12
+
+
+def test_benjamini_hochberg_null_simulation_controls_false_discoveries() -> None:
+    # 2,000 synthetic null corpora × 20 specs; the family-wise FDP should stay
+    # near q, not blow past it. This is the §8.2 P6 gate control.
+    rng = np.random.default_rng(7)
+    corpora = 2000
+    specs = 20
+    q = 0.10
+    flagged = 0
+    for _ in range(corpora):
+        q_values = benjamini_hochberg(list(rng.random(specs)))
+        if any(value is not None and value < q for value in q_values):
+            flagged += 1
+    assert flagged / corpora <= 0.13
 
 
 # --- logistic model --------------------------------------------------------
@@ -579,6 +638,7 @@ def test_validate_stage_writes_per_split_stats(tmp_path: Path, capsys) -> None:
     assert {row["split"] for row in stored} == {"dev", "validation", "test"}
     assert all(row["n"] > 0 for row in stored)
     assert all(row["method"].startswith("cluster_bootstrap_rd") for row in stored)
+    assert all(row["q_value"] is not None for row in stored)
     diagnostics = {row["split"]: json.loads(row["diagnostics_json"]) for row in stored}
     assert diagnostics["dev"]["stability"]["applicable"] is True
     assert diagnostics["dev"]["stability"]["stable"] is True

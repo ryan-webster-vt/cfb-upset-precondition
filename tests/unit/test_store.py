@@ -20,6 +20,7 @@ EXPECTED_TABLES = {
     "label_audits",
     "stat_results",
     "validated_preconditions",
+    "promotion_history",
     "evidence",
     "evidence_links",
     "analysis_runs",
@@ -33,7 +34,7 @@ EXPECTED_TABLES = {
 def test_init_creates_every_table(tmp_path: Path) -> None:
     database = Database(tmp_path / "cfb.db")
     applied = database.initialize()
-    assert applied == ["0001"]
+    assert applied == ["0001", "0002", "0003"]
     assert EXPECTED_TABLES <= set(database.table_names())
 
 
@@ -41,7 +42,7 @@ def test_init_is_idempotent(tmp_path: Path) -> None:
     database = Database(tmp_path / "cfb.db")
     database.initialize()
     assert database.initialize() == []
-    assert database.applied_migrations() == ["0001"]
+    assert database.applied_migrations() == ["0001", "0002", "0003"]
 
 
 def test_verify_reports_counts_and_status(tmp_path: Path) -> None:
@@ -50,7 +51,7 @@ def test_verify_reports_counts_and_status(tmp_path: Path) -> None:
     report = database.verify()
     assert report.ok
     assert report.missing_tables == []
-    assert report.table_counts["schema_migrations"] == 1
+    assert report.table_counts["schema_migrations"] == 3
     assert set(EXPECTED_TABLES) <= set(report.table_counts)
 
 

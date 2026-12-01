@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from cfb_upset.contracts import (
+    Adjudication,
     AgentEvent,
     CacheEntry,
     Citation,
@@ -1078,11 +1079,12 @@ class LabelsRepository:
                 """
                 INSERT INTO label_audits (
                     audit_id, spec_id, spec_version, game_id, sampled,
-                    adjudication, evidence_ids_json, auditor, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    adjudication, evidence_ids_json, quote, auditor, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(audit_id) DO UPDATE SET
                     adjudication = excluded.adjudication,
                     evidence_ids_json = excluded.evidence_ids_json,
+                    quote = excluded.quote,
                     auditor = excluded.auditor
                 """,
                 (
@@ -1093,14 +1095,67 @@ class LabelsRepository:
                     int(audit.sampled),
                     audit.adjudication.value,
                     canonical_json(audit.evidence_ids),
+                    audit.quote,
                     audit.auditor,
                     utc_iso(audit.created_at),
                 ),
             )
 
+    def list_audits(self, spec_id: str | None = None) -> list[LabelAudit]:
+        sql = "SELECT * FROM label_audits"
+        params: tuple[Any, ...] = ()
+        if spec_id is not None:
+            sql += " WHERE spec_id = ?"
+            params = (spec_id,)
+        sql += " ORDER BY spec_id, spec_version, game_id, audit_id"
+        with self.database.session() as connection:
+            rows = connection.execute(sql, params).fetchall()
+        return [self._audit_from_row(row) for row in rows]
+
+    def list_audit_cases(self, spec_id: str | None = None) -> list[dict[str, Any]]:
+        """Audits joined to their deterministic label for precision/recall.
+
+        The audit itself is blinded and stores no label; this join is the only
+        place the truth is re-attached, and it is used by the orchestrator, never
+        by the adjudicator.
+        """
+
+        sql = """
+            SELECT a.*, l.label, l.labeler_version
+            FROM label_audits a
+            JOIN labeled_games l
+              ON l.game_id = a.game_id
+             AND l.spec_id = a.spec_id
+             AND l.spec_version = a.spec_version
+        """
+        params: tuple[Any, ...] = ()
+        if spec_id is not None:
+            sql += " WHERE a.spec_id = ?"
+            params = (spec_id,)
+        sql += " ORDER BY a.spec_id, a.spec_version, a.game_id, a.audit_id"
+        with self.database.session() as connection:
+            rows = connection.execute(sql, params).fetchall()
+        return [dict(row) for row in rows]
+
     def count(self) -> int:
         with self.database.session() as connection:
             return int(connection.execute("SELECT COUNT(*) FROM labeled_games").fetchone()[0])
+
+    @staticmethod
+    def _audit_from_row(row: sqlite3.Row) -> LabelAudit:
+        keys = row.keys()
+        return LabelAudit(
+            audit_id=row["audit_id"],
+            spec_id=row["spec_id"],
+            spec_version=row["spec_version"],
+            game_id=row["game_id"],
+            sampled=bool(row["sampled"]),
+            adjudication=Adjudication(row["adjudication"]),
+            evidence_ids=json.loads(row["evidence_ids_json"]),
+            quote=row["quote"] if "quote" in keys else None,
+            auditor=row["auditor"],
+            created_at=parse_utc(row["created_at"]),
+        )
 
     @staticmethod
     def _from_row(row: sqlite3.Row) -> LabeledGame:
@@ -1244,6 +1299,57 @@ class StatsRepository:
             sql += " WHERE spec_id = ?"
             params = (spec_id,)
         sql += " ORDER BY spec_id, spec_version, split"
+        with self.database.session() as connection:
+            rows = connection.execute(sql, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_promotion_history(
+        self,
+        run_id: str,
+        precondition: ValidatedPrecondition,
+        *,
+        computed_at: datetime,
+    ) -> None:
+        """Append one promotion decision to the immutable history."""
+
+        with self.database.session() as connection:
+            connection.execute(
+                """
+                INSERT INTO promotion_history (
+                    run_id, spec_id, spec_version, status, acceptance_json,
+                    effect_json, citations_json, reason, computed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(run_id, spec_id) DO UPDATE SET
+                    spec_version = excluded.spec_version,
+                    status = excluded.status,
+                    acceptance_json = excluded.acceptance_json,
+                    effect_json = excluded.effect_json,
+                    citations_json = excluded.citations_json,
+                    reason = excluded.reason,
+                    computed_at = excluded.computed_at
+                """,
+                (
+                    run_id,
+                    precondition.spec_id,
+                    precondition.spec_version,
+                    precondition.status.value,
+                    canonical_json(precondition.acceptance),
+                    canonical_json(precondition.effect),
+                    canonical_json(
+                        [citation.model_dump(mode="json") for citation in precondition.citations]
+                    ),
+                    precondition.reason,
+                    utc_iso(computed_at),
+                ),
+            )
+
+    def list_promotion_history(self, run_id: str | None = None) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM promotion_history"
+        params: tuple[Any, ...] = ()
+        if run_id is not None:
+            sql += " WHERE run_id = ?"
+            params = (run_id,)
+        sql += " ORDER BY run_id, spec_id"
         with self.database.session() as connection:
             rows = connection.execute(sql, params).fetchall()
         return [dict(row) for row in rows]

@@ -198,10 +198,17 @@ def test_labels_audits_stats_and_promotions(repos: Repositories) -> None:
         game_id="g1",
         adjudication=Adjudication.HOLD,
         evidence_ids=["ev-1"],
+        quote="Short rest reduces recovery.",
         auditor="reviewer",
         created_at=NOW,
     )
     repos.labels.save_audit(audit)
+    loaded_audit = repos.labels.list_audits(spec.spec_id)[0]
+    assert loaded_audit.quote == "Short rest reduces recovery."
+    case_rows = repos.labels.list_audit_cases(spec.spec_id)
+    assert len(case_rows) == 1
+    assert case_rows[0]["label"] == 1
+    assert case_rows[0]["adjudication"] == "HOLD"
 
     stat = StatResult(
         stat_id="stat-1",

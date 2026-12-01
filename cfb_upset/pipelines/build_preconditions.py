@@ -19,9 +19,12 @@ import sys
 from pathlib import Path
 
 from cfb_upset.adapters.deep_research import McpClient, ResearchProvider
+from cfb_upset.adapters.fetch import FetchAdapter
 from cfb_upset.adapters.http import RetryConfig
 from cfb_upset.adapters.llm import LlmClient
+from cfb_upset.adapters.search import SearchAdapter
 from cfb_upset.adapters.transport import HttpTransport
+from cfb_upset.agents.adjudicator import Adjudicator
 from cfb_upset.agents.base import AgentContext
 from cfb_upset.agents.research_orchestrator import (
     ResearchOptions,
@@ -29,13 +32,24 @@ from cfb_upset.agents.research_orchestrator import (
     ResearchOutcome,
 )
 from cfb_upset.config import get_settings
-from cfb_upset.contracts import DatasetSplit
+from cfb_upset.contracts import Adjudication, DatasetSplit, LabelAudit, StatResult
+from cfb_upset.domain.audit import (
+    DEFAULT_AUDIT_SEED,
+    DEFAULT_AUDIT_SIZE,
+    AuditReport,
+    audit_refs_from_analysis_rows,
+    metrics_by_spec,
+    stratified_sample,
+    write_audit_report,
+)
+from cfb_upset.domain.calibration import AuditCase, audit_metrics
 from cfb_upset.domain.labeler import (
     LABELER_VERSION,
     LabelRunResult,
     run_labeler,
     write_label_report,
 )
+from cfb_upset.domain.promotion import PromotionDecision, promote_spec
 from cfb_upset.domain.splits import DEV_SEASONS, TEST_SEASONS, VAL_SEASONS
 from cfb_upset.domain.stats import (
     DEFAULT_RESAMPLES,
@@ -43,10 +57,11 @@ from cfb_upset.domain.stats import (
     Observation,
     StatsRunResult,
     analyse_spec,
+    benjamini_hochberg,
     write_stats_report,
 )
 from cfb_upset.errors import CFBError, ConfigError
-from cfb_upset.ids import SystemClock
+from cfb_upset.ids import SystemClock, stable_hash
 from cfb_upset.observability.trace import Trace
 from cfb_upset.research.catalog import (
     DEFAULT_CATALOG_PATH,
@@ -66,8 +81,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--stage",
         default="research",
-        choices=["research", "label", "validate"],
-        help="pipeline stage: research (P4), label (P5), or validate (P6.1)",
+        choices=["research", "label", "validate", "audit"],
+        help=(
+            "pipeline stage: research (P4), label (P5), validate (P6.1-P6.4), "
+            "or audit (P6.5/P6.6)"
+        ),
     )
     parser.add_argument(
         "--provider",
@@ -119,6 +137,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--report-dir", default="reports")
     parser.add_argument("--worker-count", type=int, default=None)
+    parser.add_argument("--audit-size", type=int, default=DEFAULT_AUDIT_SIZE)
+    parser.add_argument("--audit-seed", type=int, default=DEFAULT_AUDIT_SEED)
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="audit stage: draw and report the sample without adjudicating or persisting",
+    )
+    parser.add_argument(
+        "--live-evidence",
+        action="store_true",
+        help="audit stage: fetch ≤3 whitelisted pages per pair instead of spec citations",
+    )
+    parser.add_argument(
+        "--approve",
+        action="store_true",
+        help="acknowledge a gated mutation (required when REQUIRE_APPROVAL=1)",
+    )
     parser.add_argument(
         "--extract-llm",
         action="store_true",
@@ -225,6 +260,37 @@ _SPLIT_SEASONS: dict[DatasetSplit, tuple[int, ...]] = {
 }
 
 
+def _audit_precision_by_spec(
+    repositories: Repositories,
+) -> dict[tuple[str, int], tuple[float | None, bool]]:
+    """Load persisted P6.7 adjudications and derive per-spec precision.
+
+    Returns ``{(spec_id, version): (precision, all_unknown)}``. ``all_unknown``
+    is true when the only audits recorded for a spec were UNKNOWN, which makes
+    the precision unmeasured and blocks validation.
+    """
+
+    grouped: dict[tuple[str, int], list[AuditCase]] = {}
+    for row in repositories.labels.list_audit_cases():
+        label = row.get("label")
+        if label is None:
+            continue
+        key = (row["spec_id"], row["spec_version"])
+        grouped.setdefault(key, []).append(
+            AuditCase(
+                label=bool(label),
+                adjudication=Adjudication(row["adjudication"]),
+                planted_positive=bool(label),
+            )
+        )
+    result: dict[tuple[str, int], tuple[float | None, bool]] = {}
+    for key, cases in grouped.items():
+        metrics = audit_metrics(cases)
+        all_unknown = metrics.unknown > 0 and metrics.considered == 0
+        result[key] = (metrics.precision, all_unknown)
+    return result
+
+
 def build_validate_stage(args: argparse.Namespace) -> int:
     """P6.1/P6.3: estimate RD/OR/LR and dev stability for every active spec."""
 
@@ -273,13 +339,28 @@ def build_validate_stage(args: argparse.Namespace) -> int:
                 resamples=args.resamples,
                 seed=args.seed,
             )
-            repositories.stats.save_stat(
-                effect.to_stat_result(
-                    computed_at=computed_at,
-                    feature_version=args.feature_version,
-                )
-            )
             effects.append(effect)
+
+    # P6.2: BH-FDR across every spec tested in the phase, within each split.
+    q_values: dict[int, float | None] = {}
+    for split in _SPLIT_SEASONS:
+        indices = [index for index, effect in enumerate(effects) if effect.split is split]
+        adjusted = benjamini_hochberg([effects[index].p_value for index in indices])
+        for index, q_value in zip(indices, adjusted):
+            q_values[index] = q_value
+
+    stat_results: dict[tuple[str, int, DatasetSplit], StatResult] = {}
+    q_by_key: dict[tuple[str, int, DatasetSplit], float | None] = {}
+    for index, effect in enumerate(effects):
+        q_value = q_values.get(index)
+        q_by_key[(effect.spec_id, effect.spec_version, effect.split)] = q_value
+        stat = effect.to_stat_result(
+            computed_at=computed_at,
+            feature_version=args.feature_version,
+            q_value=q_value,
+        )
+        repositories.stats.save_stat(stat)
+        stat_results[(effect.spec_id, effect.spec_version, effect.split)] = stat
 
     result = StatsRunResult(
         generated_at=computed_at,
@@ -287,10 +368,225 @@ def build_validate_stage(args: argparse.Namespace) -> int:
         resamples=args.resamples,
         seed=args.seed,
         effects=effects,
+        q_values=q_by_key,
     )
     markdown, payload = write_stats_report(result, args.report_dir)
     _print_stats_summary(result, markdown, payload)
+
+    # P6.4: promote each spec from its per-split evidence and append history.
+    # P6.5/P6.7: precision comes from persisted, blinded audits when present.
+    promotion_run = f"promo-{computed_at.strftime('%Y%m%dT%H%M%SZ')}"
+    audit_precision = _audit_precision_by_spec(repositories)
+    promotions: list[PromotionDecision] = []
+    for spec in specs:
+        precision, all_unknown = audit_precision.get((spec.spec_id, spec.version), (None, False))
+        decision = promote_spec(
+            spec=spec,
+            dev=stat_results.get((spec.spec_id, spec.version, DatasetSplit.DEV)),
+            validation=stat_results.get((spec.spec_id, spec.version, DatasetSplit.VALIDATION)),
+            test=stat_results.get((spec.spec_id, spec.version, DatasetSplit.TEST)),
+            precision=precision,
+            audit_all_unknown=all_unknown,
+        )
+        validated = decision.to_validated_precondition(valid_from=computed_at)
+        repositories.stats.save_validated(validated)
+        repositories.stats.save_promotion_history(promotion_run, validated, computed_at=computed_at)
+        promotions.append(decision)
+    _print_promotion_summary(promotions, promotion_run)
     return 0
+
+
+def _rule_text(spec) -> str:
+    rule = spec.rule
+    value = "" if rule.value is None else f" {rule.value!r}"
+    return f"{rule.field} {rule.op.value}{value}"
+
+
+def _citation_passages(spec) -> tuple[list[str], list[str]]:
+    passages: list[str] = []
+    evidence_ids: list[str] = []
+    for index, citation in enumerate(spec.citations):
+        text = "\n".join(part for part in (citation.title, citation.quote, spec.rationale) if part)
+        passages.append(text)
+        evidence_ids.append(citation.citation_id or f"citation-{spec.spec_id}-{index}")
+    if not passages:
+        passages = [spec.rationale]
+    return passages, evidence_ids
+
+
+async def _live_passages(
+    search: SearchAdapter,
+    fetch: FetchAdapter,
+    *,
+    spec,
+    game,
+) -> tuple[list[str], list[str]]:
+    query = f"{spec.title} college football"
+    try:
+        hits = await search.search(query, count=3)
+    except Exception as exc:  # agent boundary: degrade to no evidence
+        print(f"audit: search failed for {spec.spec_id}: {exc}", file=sys.stderr)
+        return [], []
+    passages: list[str] = []
+    evidence_ids: list[str] = []
+    for hit in hits:
+        if (
+            hit.published_at is not None
+            and game is not None
+            and game.kickoff_utc is not None
+            and hit.published_at >= game.kickoff_utc
+        ):
+            continue
+        try:
+            page = await fetch.fetch(
+                hit.url,
+                published_at=hit.published_at,
+                kind="audit_passage",
+                title=hit.title,
+            )
+        except Exception as exc:  # agent boundary: one bad page must not stop the audit
+            print(f"audit: fetch failed for {hit.url}: {exc}", file=sys.stderr)
+            continue
+        passages.append(page.text[:1500])
+        if page.evidence_id:
+            evidence_ids.append(page.evidence_id)
+        if len(passages) >= 3:
+            break
+    return passages, evidence_ids
+
+
+async def _audit_stage_async(args: argparse.Namespace) -> int:
+    clock = SystemClock()
+    database = Database(args.db)
+    database.initialize()
+    repositories = Repositories(database)
+    settings = get_settings()
+
+    specs = repositories.specs.list(active_only=True)
+    if not specs:
+        print("no active precondition specs; run `--stage research` first", file=sys.stderr)
+        return 1
+    active_keys = {(spec.spec_id, spec.version) for spec in specs}
+    pool = [
+        ref
+        for ref in audit_refs_from_analysis_rows(
+            repositories.stats.analysis_rows(args.feature_version)
+        )
+        if (ref.spec_id, ref.spec_version) in active_keys
+    ]
+    sample = stratified_sample(pool, n=args.audit_size, seed=args.audit_seed)
+    if not sample:
+        print("no evaluable labeled games to audit; run `--stage label` first", file=sys.stderr)
+        return 1
+
+    if args.dry_run:
+        by_stratum: dict[tuple[str, int, bool], int] = {}
+        for ref in sample:
+            by_stratum[ref.stratum] = by_stratum.get(ref.stratum, 0) + 1
+        print(
+            f"audit dry-run: requested {args.audit_size} · realised {len(sample)} · "
+            f"seed {args.audit_seed}"
+        )
+        for (spec_id, version, label), count in sorted(by_stratum.items()):
+            print(f"  {spec_id}@{version} label={int(label)}: {count}")
+        return 0
+
+    if not settings.has_arc:
+        print(
+            "audit needs an adjudicator LLM; set VT_ARC_API_KEY or use --dry-run",
+            file=sys.stderr,
+        )
+        return 1
+
+    spec_by_key = {(spec.spec_id, spec.version): spec for spec in specs}
+    adjudicator = Adjudicator(
+        LlmClient(model=settings.vt_arc_adjudicator_model, clock=clock),
+    )
+    search = SearchAdapter(clock=clock)
+    fetch = FetchAdapter(clock=clock)
+
+    generated_at = clock.now()
+    cases: list[AuditCase] = []
+    for index, ref in enumerate(sample):
+        spec = spec_by_key[(ref.spec_id, ref.spec_version)]
+        game = repositories.games.get(ref.game_id)
+        if args.live_evidence:
+            passages, evidence_ids = await _live_passages(search, fetch, spec=spec, game=game)
+        else:
+            passages, evidence_ids = _citation_passages(spec)
+
+        try:
+            result = await adjudicator.adjudicate(
+                claim=spec.title,
+                rule_text=_rule_text(spec),
+                passages=passages,
+                seed=args.audit_seed + index,
+            )
+            adjudication = result.adjudication
+            quote = result.quote
+        except Exception as exc:  # agent boundary: an LLM fault is an UNKNOWN, not a crash
+            print(
+                f"audit: adjudication failed for {ref.spec_id}/{ref.game_id}: {exc}",
+                file=sys.stderr,
+            )
+            adjudication = Adjudication.UNKNOWN
+            quote = None
+
+        digest = stable_hash(["audit", ref.spec_id, ref.spec_version, ref.game_id, args.audit_seed])
+        repositories.labels.save_audit(
+            LabelAudit(
+                audit_id=f"audit-{digest[:26]}",
+                spec_id=ref.spec_id,
+                spec_version=ref.spec_version,
+                game_id=ref.game_id,
+                sampled=True,
+                adjudication=adjudication,
+                evidence_ids=evidence_ids,
+                quote=quote,
+                auditor=adjudicator.name,
+                created_at=generated_at,
+            )
+        )
+        cases.append(
+            AuditCase(
+                label=ref.label,
+                adjudication=adjudication,
+                planted_positive=ref.label,
+            )
+        )
+
+    report = AuditReport(
+        generated_at=generated_at,
+        seed=args.audit_seed,
+        requested=args.audit_size,
+        sample=sample,
+        cases=cases,
+        metrics_by_spec=metrics_by_spec(sample, cases),
+    )
+    markdown, path = write_audit_report(report, args.report_dir)
+    print(markdown)
+    print(f"report: {path}")
+    overall = report.overall
+    print(
+        f"audit: n={overall.n} unknown={overall.unknown} "
+        f"precision={overall.precision} recall={overall.recall}"
+    )
+    return 0
+
+
+def build_audit_stage(args: argparse.Namespace) -> int:
+    return asyncio.run(_audit_stage_async(args))
+
+
+def _print_promotion_summary(promotions: list[PromotionDecision], run_id: str) -> None:
+    counts = {"validated": 0, "provisional": 0, "rejected": 0}
+    for decision in promotions:
+        counts[decision.status.value] += 1
+    print(
+        f"promotions: {counts['validated']} validated · "
+        f"{counts['provisional']} provisional · {counts['rejected']} rejected "
+        f"(run {run_id})"
+    )
 
 
 def _print_stats_summary(result: StatsRunResult, markdown: Path, payload: Path) -> None:
@@ -315,6 +611,8 @@ def build_preconditions(
         return build_label_stage(args)
     if args.stage == "validate":
         return build_validate_stage(args)
+    if args.stage == "audit":
+        return build_audit_stage(args)
 
     clock = SystemClock()
     database = Database(args.db)

@@ -236,6 +236,7 @@ class Database:
             "label_audits",
             "stat_results",
             "validated_preconditions",
+            "promotion_history",
             "evidence",
             "evidence_links",
             "analysis_runs",

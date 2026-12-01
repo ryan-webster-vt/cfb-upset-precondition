@@ -17,8 +17,9 @@ The 95% interval for RD is a basic (reverse-percentile) bootstrap that
 resamples **seasons** (clusters), as required by §8.2. Single-season splits
 (``validation`` and ``test``) fall back to a game-level bootstrap because there
 is no between-season variation to resample. The RNG is seeded, so repeated runs
-over the same rows produce the same interval. BH-FDR (P6.2) is deliberately not
-applied here: this module computes raw effects and raw p-values only.
+over the same rows produce the same interval. ``benjamini_hochberg`` implements
+the §8.2 step-up and is applied across specs per split by the validate stage
+(P6.2); ``stat_results`` stores both the raw p-value and the q-value.
 
 P6.3 adds the dev-season stability check: §8.2 requires the RD sign to hold in
 at least 2 of the 3 dev seasons. ``dev_season_stability`` computes a per-season
@@ -29,6 +30,7 @@ report it as not applicable rather than unstable.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -258,6 +260,36 @@ def cluster_bootstrap_risk_difference(
         seed=seed,
         unit=unit,
     )
+
+
+def benjamini_hochberg(pvalues: Sequence[float | None]) -> list[float | None]:
+    """Benjamini–Hochberg step-up q-values (§8.2 multiplicity control).
+
+    ``None`` and non-finite/out-of-range p-values are not tested and map back
+    to ``None``; the effective family size is the number of valid p-values. The
+    implementation is the textbook step-up with a monotonicity (cumulative
+    minimum) pass, and is verified against
+    ``statsmodels.stats.multitest.multipletests`` in the unit tests.
+    """
+
+    valid = [
+        (index, float(value))
+        for index, value in enumerate(pvalues)
+        if value is not None and np.isfinite(value) and 0.0 <= value <= 1.0
+    ]
+    result: list[float | None] = [None] * len(pvalues)
+    family = len(valid)
+    if family == 0:
+        return result
+
+    ordered = sorted(valid, key=lambda item: item[1])
+    running = 1.0
+    for rank in range(family, 0, -1):
+        index, value = ordered[rank - 1]
+        q_value = min(1.0, value * family / rank)
+        running = min(running, q_value)
+        result[index] = running
+    return result
 
 
 @dataclass(frozen=True)
@@ -574,6 +606,7 @@ class SpecEffect:
         *,
         computed_at: datetime,
         feature_version: str = "features_v1",
+        q_value: float | None = None,
     ) -> StatResult:
         digest = stable_hash(["p6.1-stat", self.spec_id, self.spec_version, self.split.value])
         diagnostics = dict(self.diagnostics)
@@ -587,6 +620,7 @@ class SpecEffect:
                 "lr_statistic": self.lr_statistic,
                 "p_value_lr": self.p_value_lr,
                 "p_value_raw": self.p_value_raw,
+                "q_value": q_value,
             }
         )
         return StatResult(
@@ -601,7 +635,7 @@ class SpecEffect:
             ci_high=self.ci_high,
             odds_ratio=self.odds_ratio,
             p_value=self.p_value,
-            q_value=None,
+            q_value=q_value,
             method=self.method,
             diagnostics=diagnostics,
             computed_at=computed_at,
@@ -732,6 +766,7 @@ class StatsRunResult:
     resamples: int
     seed: int
     effects: list[SpecEffect]
+    q_values: dict[tuple[str, int, DatasetSplit], float | None] = field(default_factory=dict)
 
     @property
     def specs(self) -> int:
@@ -789,6 +824,9 @@ class StatsRunResult:
                     "p_value": effect.p_value,
                     "p_value_lr": effect.p_value_lr,
                     "p_value_raw": effect.p_value_raw,
+                    "q_value": self.q_values.get(
+                        (effect.spec_id, effect.spec_version, effect.split)
+                    ),
                     "stability": effect.stability.as_dict() if effect.stability else None,
                     "method": effect.method,
                     "diagnostics": effect.diagnostics,
@@ -810,15 +848,17 @@ class StatsRunResult:
             "- positive lower bounds: " f"{self.positive_lower_bounds} / {len(self.effects)}",
             f"- dev sign-stable specs (≥{STABILITY_REQUIRED_SEASONS} of 3 seasons): "
             f"{self.stable_specs} / {self.specs}",
-            "- q-values are not computed here; BH-FDR is P6.2.",
+            "- q-values: Benjamini–Hochberg step-up across specs within each split "
+            "(§8.2); stored on every `stat_results` row.",
             "",
             "## Results",
             "",
-            "| spec | v | split | n | holds | upsets | RD | 95% CI | raw OR | adj OR (95% CI) | stability | LR p |",
-            "| --- | ---: | --- | ---: | ---: | ---: | ---: | --- | ---: | --- | --- | ---: |",
+            "| spec | v | split | n | holds | upsets | RD | 95% CI | raw OR | adj OR (95% CI) | q | stability | LR p |",
+            "| --- | ---: | --- | ---: | ---: | ---: | ---: | --- | ---: | --- | ---: | --- | ---: |",
         ]
         for effect in self.effects:
             stability = effect.stability.summary if effect.stability is not None else "—"
+            q_value = self.q_values.get((effect.spec_id, effect.spec_version, effect.split))
             lines.append(
                 f"| `{effect.spec_id}` | {effect.spec_version} | {effect.split.value} | "
                 f"{effect.n} | {effect.positives} | {effect.upsets} | "
@@ -826,10 +866,10 @@ class StatsRunResult:
                 f"{_fmt(effect.odds_ratio_raw)} | "
                 f"{_fmt(effect.odds_ratio_adjusted)} "
                 f"{_interval(effect.adjusted_ci_low, effect.adjusted_ci_high)} | "
-                f"{stability} | {_fmt(effect.p_value_lr, digits=4)} |"
+                f"{_fmt(q_value)} | {stability} | {_fmt(effect.p_value_lr, digits=4)} |"
             )
         if not self.effects:
-            lines.append("| — | — | — | 0 | 0 | 0 | — | — | — | — | — | — |")
+            lines.append("| — | — | — | 0 | 0 | 0 | — | — | — | — | — | — | — |")
         return "\n".join(lines).rstrip() + "\n"
 
 
@@ -883,6 +923,7 @@ __all__ = [
     "StabilityResult",
     "StatsRunResult",
     "analyse_spec",
+    "benjamini_hochberg",
     "cluster_bootstrap_risk_difference",
     "dev_season_stability",
     "fit_logistic",
