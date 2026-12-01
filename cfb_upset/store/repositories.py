@@ -87,6 +87,25 @@ class StoredFeature:
 
 
 @dataclass(frozen=True)
+class AnalysisRow:
+    """One labeled game joined to its outcome and adjusted-model covariates.
+
+    ``holds`` is the precondition state from ``labeled_games.label``; ``upset``
+    is recomputed from the stored winner and favourite so the statistics stage
+    never depends on the evaluation-only parquet file.
+    """
+
+    game_id: str
+    spec_id: str
+    spec_version: int
+    season: int
+    holds: bool
+    upset: bool
+    market_prob: float | None
+    strength_diff: float | None
+
+
+@dataclass(frozen=True)
 class SpecRow:
     """One ``precondition_spec`` row plus its activation state.
 
@@ -1103,6 +1122,79 @@ class LabelsRepository:
 class StatsRepository:
     def __init__(self, database: Database) -> None:
         self.database = database
+
+    def analysis_rows(
+        self,
+        feature_version: str = "features_v1",
+        *,
+        spec_id: str | None = None,
+        spec_version: int | None = None,
+        seasons: list[int] | None = None,
+    ) -> list[AnalysisRow]:
+        """Load evaluable labels with outcome and market/strength covariates.
+
+        Only ``evaluable=1`` rows with a 0/1 precondition label are returned.
+        A game is dropped when the winner or the favourite is unknown, matching
+        the P3 label builder (a tie or an unpriceable game has no upset label).
+        """
+
+        clauses = ["l.evaluable = 1", "l.label IN (0, 1)"]
+        params: list[Any] = [feature_version]
+        if spec_id is not None:
+            clauses.append("l.spec_id = ?")
+            params.append(spec_id)
+        if spec_version is not None:
+            clauses.append("l.spec_version = ?")
+            params.append(spec_version)
+        if seasons:
+            clauses.append(f"g.season IN ({','.join('?' * len(seasons))})")
+            params.extend(seasons)
+
+        sql = f"""
+            SELECT l.game_id, l.spec_id, l.spec_version, g.season, l.label AS holds,
+                   g.winner_team_id,
+                   (SELECT f.value_json FROM game_fields f
+                     WHERE f.game_id = l.game_id AND f.field_name = 'favorite_team_id'
+                     ORDER BY f.source LIMIT 1) AS favorite_json,
+                   (SELECT f.value_json FROM game_fields f
+                     WHERE f.game_id = l.game_id AND f.field_name = 'market_prob'
+                     ORDER BY f.source LIMIT 1) AS market_prob_json,
+                   sd.value AS strength_diff
+            FROM labeled_games l
+            JOIN games g ON g.game_id = l.game_id
+            LEFT JOIN game_features sd
+              ON sd.game_id = l.game_id AND sd.feature_name = 'strength_diff'
+             AND sd.feature_version = ?
+            WHERE {" AND ".join(clauses)}
+            ORDER BY l.spec_id, l.spec_version, g.season, l.game_id
+        """
+        with self.database.session() as connection:
+            rows = connection.execute(sql, tuple(params)).fetchall()
+
+        result: list[AnalysisRow] = []
+        for row in rows:
+            winner = row["winner_team_id"]
+            favorite = (
+                json.loads(row["favorite_json"]) if row["favorite_json"] is not None else None
+            )
+            if winner is None or favorite is None:
+                continue
+            market_prob = (
+                json.loads(row["market_prob_json"]) if row["market_prob_json"] is not None else None
+            )
+            result.append(
+                AnalysisRow(
+                    game_id=row["game_id"],
+                    spec_id=row["spec_id"],
+                    spec_version=row["spec_version"],
+                    season=row["season"],
+                    holds=bool(row["holds"]),
+                    upset=str(winner) != str(favorite),
+                    market_prob=float(market_prob) if market_prob is not None else None,
+                    strength_diff=row["strength_diff"],
+                )
+            )
+        return result
 
     def save_stat(self, result: StatResult) -> None:
         with self.database.session() as connection:

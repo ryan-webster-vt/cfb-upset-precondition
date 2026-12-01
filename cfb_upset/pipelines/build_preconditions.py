@@ -29,11 +29,21 @@ from cfb_upset.agents.research_orchestrator import (
     ResearchOutcome,
 )
 from cfb_upset.config import get_settings
+from cfb_upset.contracts import DatasetSplit
 from cfb_upset.domain.labeler import (
     LABELER_VERSION,
     LabelRunResult,
     run_labeler,
     write_label_report,
+)
+from cfb_upset.domain.splits import DEV_SEASONS, TEST_SEASONS, VAL_SEASONS
+from cfb_upset.domain.stats import (
+    DEFAULT_RESAMPLES,
+    DEFAULT_SEED,
+    Observation,
+    StatsRunResult,
+    analyse_spec,
+    write_stats_report,
 )
 from cfb_upset.errors import CFBError, ConfigError
 from cfb_upset.ids import SystemClock
@@ -56,8 +66,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--stage",
         default="research",
-        choices=["research", "label"],
-        help="pipeline stage: research (P4) or label (P5)",
+        choices=["research", "label", "validate"],
+        help="pipeline stage: research (P4), label (P5), or validate (P6.1)",
     )
     parser.add_argument(
         "--provider",
@@ -95,6 +105,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="label only these seasons (default: the whole stored corpus)",
     )
     parser.add_argument("--chunk-size", type=int, default=2000)
+    parser.add_argument(
+        "--resamples",
+        type=int,
+        default=DEFAULT_RESAMPLES,
+        help="cluster-bootstrap resamples for the risk-difference CI (P6.1)",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=DEFAULT_SEED,
+        help="seed for the deterministic cluster bootstrap (P6.1)",
+    )
     parser.add_argument("--report-dir", default="reports")
     parser.add_argument("--worker-count", type=int, default=None)
     parser.add_argument(
@@ -196,6 +218,93 @@ def _print_label_summary(result: LabelRunResult, markdown: Path, payload: Path) 
     print(f"report: {markdown} · {payload}")
 
 
+_SPLIT_SEASONS: dict[DatasetSplit, tuple[int, ...]] = {
+    DatasetSplit.DEV: DEV_SEASONS,
+    DatasetSplit.VALIDATION: VAL_SEASONS,
+    DatasetSplit.TEST: TEST_SEASONS,
+}
+
+
+def build_validate_stage(args: argparse.Namespace) -> int:
+    """P6.1: estimate RD/OR/LR for every active spec on each chronological split."""
+
+    clock = SystemClock()
+    database = Database(args.db)
+    database.initialize()
+    repositories = Repositories(database)
+
+    specs = repositories.specs.list(active_only=True)
+    if not specs:
+        print(
+            "no active precondition specs; run `--stage research` first",
+            file=sys.stderr,
+        )
+        return 1
+    if repositories.labels.count() == 0:
+        print("no labeled games; run `--stage label` first", file=sys.stderr)
+        return 1
+
+    computed_at = clock.now()
+    effects = []
+    for spec in specs:
+        for split, seasons in _SPLIT_SEASONS.items():
+            rows = repositories.stats.analysis_rows(
+                args.feature_version,
+                spec_id=spec.spec_id,
+                spec_version=spec.version,
+                seasons=list(seasons),
+            )
+            observations = [
+                Observation(
+                    game_id=row.game_id,
+                    season=row.season,
+                    holds=row.holds,
+                    upset=row.upset,
+                    market_prob=row.market_prob,
+                    strength_diff=row.strength_diff,
+                )
+                for row in rows
+            ]
+            effect = analyse_spec(
+                observations,
+                spec_id=spec.spec_id,
+                spec_version=spec.version,
+                split=split,
+                resamples=args.resamples,
+                seed=args.seed,
+            )
+            repositories.stats.save_stat(
+                effect.to_stat_result(
+                    computed_at=computed_at,
+                    feature_version=args.feature_version,
+                )
+            )
+            effects.append(effect)
+
+    result = StatsRunResult(
+        generated_at=computed_at,
+        feature_version=args.feature_version,
+        resamples=args.resamples,
+        seed=args.seed,
+        effects=effects,
+    )
+    markdown, payload = write_stats_report(result, args.report_dir)
+    _print_stats_summary(result, markdown, payload)
+    return 0
+
+
+def _print_stats_summary(result: StatsRunResult, markdown: Path, payload: Path) -> None:
+    print(
+        f"specs: {result.specs} · splits: {result.splits} · "
+        f"results: {len(result.effects)} · resamples: {result.resamples}"
+    )
+    print(
+        f"positive RD lower bounds: {result.positive_lower_bounds}/{len(result.effects)}"
+        f" · seed: {result.seed}"
+    )
+    print(f"report: {markdown} · {payload}")
+
+
 def build_preconditions(
     args: argparse.Namespace,
     *,
@@ -203,6 +312,8 @@ def build_preconditions(
 ) -> int:
     if args.stage == "label":
         return build_label_stage(args)
+    if args.stage == "validate":
+        return build_validate_stage(args)
 
     clock = SystemClock()
     database = Database(args.db)
@@ -308,4 +419,11 @@ if __name__ == "__main__":  # pragma: no cover - module entry point
     raise SystemExit(main())
 
 
-__all__ = ["build_parser", "build_preconditions", "build_provider", "main"]
+__all__ = [
+    "build_label_stage",
+    "build_parser",
+    "build_preconditions",
+    "build_provider",
+    "build_validate_stage",
+    "main",
+]
