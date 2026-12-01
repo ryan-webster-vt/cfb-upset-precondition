@@ -6,6 +6,19 @@ A multi-agent system that profiles the common preconditions of college football 
 **Project:** 34.4.13 Sports: Upset Condition Profiler
 **Design document:** [`reference_documents/final_project_reqs_and_arch.qmd`](reference_documents/final_project_reqs_and_arch.qmd)
 
+**Implementation status (2026-12-01):** P0–P3 are implemented and gated; P4 (precondition research
+and spec store) is implemented and covered by 30 offline tests, but its real-corpus gate run has
+not been executed yet. Live state and evidence live in [`PROGRESS.md`](PROGRESS.md).
+
+| Phase | Scope | Status |
+| --- | --- | --- |
+| P0 | Probe, scaffold, walking skeleton | ✅ complete |
+| P1 | Contracts, SQLite, adapters, provenance | ✅ complete |
+| P2 | Historical corpus (3,730 games, 2021–25) | ✅ complete |
+| P3 | Leakage-safe features, favourite policy, splits, labels | ✅ complete |
+| P4 | Precondition research + spec store | 🚧 code done, gate run pending |
+| P5–P12 | Labeler, stats, monitor, scorer, UI, eval, hardening, release | ⏳ not started |
+
 ---
 
 ## Overview
@@ -507,7 +520,10 @@ Weather, closing lines, and other fields may be updated after the game ends, and
 
 ## Getting started
 
-> **Status:** this repository currently contains the design and requirements phase. The application code described below is the implementation target; this section documents how the system is intended to be run and will be finalized as modules land.
+> **Status (2026-12-01):** the offline pipeline up to P4 is implemented. Ingestion (P2) and
+> features (P3) have run against the real corpus and are gated; the P4 research CLI and unit tests
+> are complete, but the real-corpus research run is still pending (see `PROGRESS.md`, blocker B8).
+> Commands for phases after P4 are targets, not yet runnable.
 
 ### Prerequisites
 
@@ -540,9 +556,13 @@ cp .env.example .env    # then fill in your credentials
 | `VT_ARC_BASE_URL` | VT ARC endpoint base URL |
 | `VT_ARC_MODEL` | Model identifier used by agent nodes |
 | `VT_ARC_DECISION_MODEL` | `d3-mini` decision-model identifier used by `Upset-Scorer` |
+| `VT_ARC_EXTRACTOR_MODEL` | JSON extractor used to turn research prose into a rule (default `gpt-oss-120b`) |
+| `RESEARCH_PROVIDER` | `auto` \| `seeded` \| `mcp`; `auto` uses MCP only when an endpoint is configured |
 | `BRAVE_API_KEY` | Brave Search MCP credentials |
 | `FETCH_BASE_URL` | Fetch MCP endpoint |
-| `DEEP_RESEARCH_BASE_URL` | Deep Research MCP endpoint |
+| `DEEP_RESEARCH_BASE_URL` | Deep Research JSON-RPC endpoint (e.g. `http://127.0.0.1:8765/mcp`) |
+| `DEEP_RESEARCH_TOOL` | Tool name to call (default `deep_research`) |
+| `DEEP_RESEARCH_TIMEOUT_S` | Per-call timeout (default 1800 s); a timed-out call kills the agent |
 | `EMBEDDING_BASE_URL` | `qwen3-embedding:8b` endpoint |
 | `SQLITE_PATH` | Path to the SQLite database |
 | `CHROMA_PATH` | Path to the ChromaDB persistence directory |
@@ -550,47 +570,99 @@ cp .env.example .env    # then fill in your credentials
 | `ESPN_API_BASE_URL` | ESPN API base URL |
 | `LOG_LEVEL` | Application log verbosity |
 
+### Deep Research (local MCP bridge)
+
+The installed Deep Research server is a **stdio** MCP process; the app calls
+JSON-RPC over **HTTP**. The bridge starts the server once, performs the MCP
+handshake, and forwards each POST as one `deep_research` tool call:
+
+```bash
+# terminal 1 — http://127.0.0.1:8765/mcp
+make bridge
+
+# terminal 2 — .env: DEEP_RESEARCH_BASE_URL=http://127.0.0.1:8765/mcp
+make research
+```
+
+Deep Research answers in prose, so the research worker always runs the LLM
+extractor (`gpt-oss-120b`) to produce a rule or a reasoned rejection. A failed
+research call is not retried: R26 allows exactly one call per candidate, so a
+timeout degrades to a stored rejection rather than a second expensive run. When
+a call does time out, the bridge kills the research agent (otherwise it keeps
+calling the model after the client has given up) and starts a fresh one for the
+next request. Measured latency ranges from ~7 to over 20 minutes per candidate;
+the default timeout is 1800 s.
+
+Answers are stored with each spec row (`precondition_spec.research_report_json`), so a change to the
+extractor prompt or the gate can be re-tested without another web call:
+
+```bash
+cp data/cfb.db /tmp/replay.db
+python scripts/replay_research.py --from-db data/cfb.db --db /tmp/replay.db \
+    --only away_short_rest --report-dir /tmp/replay_reports
+```
+
+The replay reports provider mode `replay_stored_report`, so its evidence never claims to be fresh
+research.
+With `DEEP_RESEARCH_BASE_URL` empty, `RESEARCH_PROVIDER=auto` falls back to the
+deterministic seeded catalog (offline mode).
+
 ### Run order
 
 ```bash
-# Phase 1 — one-time structured corpus ingestion (not user-initiated)
+# P2 — one-time structured corpus ingestion (not user-initiated)
 python -m cfb_upset.pipelines.ingest_corpus --seasons 2021 2022 2023 2024 2025
 
 # Gate check: dedupe, zero leaked fields, and an independent +/-5% count per season
 python scripts/verify_corpus.py --db data/cfb.db --seasons 2021 2022 2023 2024 2025
 
-# Phase 3 — leakage-safe features, favourite policy, splits, and labels
+# P3 — leakage-safe features, favourite policy, splits, and labels
 python -m cfb_upset.pipelines.build_features --db data/cfb.db
 # optional one-time enrichment (already cached in data/cfb.db after the first run):
 #   --live-venues  CFBD /venues for travel/altitude/timezone
 #   --cfbd-lines   CFBD spreadOpen, the primary favourite source (D4)
 
-# Phase 2 — one-time precondition discovery, labeling, and validation
-python -m cfb_upset.research.build_preconditions
+# P4 — precondition research into versioned specs (implemented; gate run pending)
+python -m cfb_upset.pipelines.build_preconditions --stage research --db data/cfb.db
+#   --provider seeded   deterministic offline catalog (no network)
+#   --provider mcp      live Deep Research through the bridge (see above)
+#   --only KEY ...      research a subset;  --bump  write version n+1
 
-# Phase 3 — daily monitoring UI
+# P0 walking skeleton (the full analyst app lands in P9)
 streamlit run app.py
 ```
 
 The ingest command writes `reports/coverage_<timestamp>.md`/`.json` and is idempotent;
-add `--resume` to skip already-stored games without re-fetching their summaries.
+add `--resume` to skip already-stored games without re-fetching their summaries. P3 writes
+`data/features_v1.parquet` / `data/labels_v1.parquet`; P4 writes
+`reports/research_<timestamp>.md`/`.json`.
 
-Phases 1 and 2 build the corpus, the spec store, `labeled_games`, `validated_preconditions`, and the ChromaDB citation index. Phase 3 is the analyst-facing app: pick a slate, click **Analyze**, and watch the agents work.
+P2 and P3 build the corpus and features; P4 researches preconditions and populates
+`precondition_spec`/`spec_store`. `labeled_games`, `validated_preconditions`, and the ChromaDB
+citation index arrive in P5–P6, and the analyst-facing app in P9.
 
-### Proposed layout
+### Layout
 
 ```
 cfb-upset-precondition/
-├── app.py                        # Streamlit entry point
+├── app.py                        # Streamlit entry point (P0 skeleton → P9 app)
 ├── cfb_upset/
-│   ├── agents/                   # orchestrators, workers, scorer
-│   ├── schemas/                  # Pydantic models (PreconditionSpec, flags, results)
-│   ├── ingest/                   # ESPN historical + daily slate pipelines
-│   ├── labeling/                 # deterministic labeler and rule screen
-│   ├── stats/                    # effect sizes, FDR correction, calibration
-│   ├── store/                    # SQLite, ChromaDB, cache adapters
-│   └── mcp/                      # Deep Research, Brave, Fetch clients
-├── data/                         # SQLite DB, Chroma persistence, cache
+│   ├── adapters/                 # ESPN, CFBD, weather, search/fetch, deep research,
+│   │                             #   LLM, embeddings, Chroma, HTTP transport
+│   ├── agents/                   # data + research orchestrators/workers (monitor/scorer: P7/P8)
+│   ├── contracts/                # Pydantic models + exported JSON Schemas
+│   ├── domain/                   # leakage, features, splits, rules, screen, scoring, coverage
+│   ├── observability/            # JSONL/SQLite trace, budgets
+│   ├── pipelines/                # ingest_corpus, build_features, build_preconditions
+│   ├── research/                 # candidate catalog, extractor, gate, MCP provider, report
+│   ├── store/                    # SQLite migrations + repositories, evidence, Chroma
+│   └── ui/                       # Streamlit views and run controller
+├── configs/                      # features.yaml, preconditions/candidates.yaml
+├── data/                         # SQLite DB, parquet, Chroma persistence, cache (git-ignored)
+├── docs/                         # capabilities, environment, contracts, UML
+├── reports/                      # coverage / features / research evidence (git-ignored)
+├── scripts/                      # probe, corpus verifier, Deep Research bridge
+├── tests/                        # unit + fixture-backed + opt-in live tests
 ├── reference_documents/          # requirements, architecture, specs
 └── .env.example
 ```

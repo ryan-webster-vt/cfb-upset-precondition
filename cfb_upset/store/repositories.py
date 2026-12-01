@@ -26,6 +26,7 @@ from cfb_upset.contracts import (
     QuarantineRecord,
     ResearchReport,
     RuleEvidence,
+    RuleOp,
     RuleSpec,
     StatResult,
     TeamInfo,
@@ -83,6 +84,24 @@ class StoredFeature:
     value: float | None
     known_at_utc: datetime
     feature_version: str
+
+
+@dataclass(frozen=True)
+class SpecRow:
+    """One ``precondition_spec`` row plus its activation state.
+
+    ``spec`` is ``None`` for a rejection: the row still records the proposed
+    rule (when the report had one) but is not a usable precondition.
+    """
+
+    spec_id: str
+    version: int
+    candidate_key: str
+    title: str
+    source: str
+    rejection_reason: str | None
+    is_active: bool
+    spec: PreconditionSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -488,6 +507,38 @@ class GameFeaturesRepository:
             )
             return int(cursor.rowcount)
 
+    def feature_names(self, feature_version: str) -> list[str]:
+        """Return the distinct feature names actually materialised for a version."""
+
+        with self.database.session() as connection:
+            rows = connection.execute(
+                """
+                SELECT DISTINCT feature_name FROM game_features
+                WHERE feature_version = ?
+                ORDER BY feature_name
+                """,
+                (feature_version,),
+            ).fetchall()
+        return [str(row["feature_name"]) for row in rows]
+
+    def matrix(self, feature_version: str) -> dict[str, dict[str, StoredFeature]]:
+        """Return a whole feature version grouped by game in one query."""
+
+        with self.database.session() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM game_features
+                WHERE feature_version = ?
+                ORDER BY game_id, feature_name
+                """,
+                (feature_version,),
+            ).fetchall()
+        grouped: dict[str, dict[str, StoredFeature]] = {}
+        for row in rows:
+            feature = self._from_row(row)
+            grouped.setdefault(feature.game_id, {})[feature.feature_name] = feature
+        return grouped
+
     def count_by_version(self, feature_version: str) -> int:
         with self.database.session() as connection:
             row = connection.execute(
@@ -712,18 +763,146 @@ class SpecsRepository:
         return self._from_row(row, status["status"] if status else None) if row else None
 
     def list(self, *, active_only: bool = False) -> list[PreconditionSpec]:
+        """Return usable specs; rejected candidate rows are not specs."""
+
         if active_only:
             sql = """
                 SELECT p.* FROM precondition_spec p
                 JOIN spec_store s ON s.spec_id = p.spec_id AND s.version = p.version
-                WHERE s.is_active = 1
+                WHERE s.is_active = 1 AND p.rejection_reason IS NULL
                 ORDER BY p.candidate_key, p.version
             """
         else:
-            sql = "SELECT * FROM precondition_spec ORDER BY candidate_key, version"
+            sql = """
+                SELECT * FROM precondition_spec
+                WHERE rejection_reason IS NULL
+                ORDER BY candidate_key, version
+            """
         with self.database.session() as connection:
             rows = connection.execute(sql).fetchall()
         return [self._from_row(row, None) for row in rows]
+
+    def list_all(self) -> list[SpecRow]:
+        """Return every persisted candidate row, accepted or rejected."""
+
+        with self.database.session() as connection:
+            rows = connection.execute(
+                """
+                SELECT p.*, s.is_active FROM precondition_spec p
+                LEFT JOIN spec_store s
+                    ON s.spec_id = p.spec_id AND s.version = p.version
+                ORDER BY p.candidate_key, p.version
+                """
+            ).fetchall()
+        result: list[SpecRow] = []
+        for row in rows:
+            rejected = row["rejection_reason"] is not None
+            result.append(
+                SpecRow(
+                    spec_id=row["spec_id"],
+                    version=row["version"],
+                    candidate_key=row["candidate_key"],
+                    title=row["title"],
+                    source=row["source"],
+                    rejection_reason=row["rejection_reason"],
+                    is_active=bool(row["is_active"]) if not rejected else False,
+                    spec=None if rejected else self._from_row(row, None),
+                )
+            )
+        return result
+
+    def latest_version(self, spec_id: str) -> int:
+        """Return the highest stored version for a candidate (0 when unseen)."""
+
+        with self.database.session() as connection:
+            row = connection.execute(
+                "SELECT MAX(version) FROM precondition_spec WHERE spec_id = ?",
+                (spec_id,),
+            ).fetchone()
+        return int(row[0]) if row and row[0] is not None else 0
+
+    def activate_only(
+        self,
+        spec_id: str,
+        version: int | None,
+        *,
+        is_active: bool = True,
+        notes: str | None = None,
+    ) -> None:
+        """Deactivate every version of a spec, then optionally activate one.
+
+        ``version=None`` is the rejection/deactivation path: no version of the
+        candidate remains active.
+        """
+
+        stamp = utc_iso(self.database.clock.now())
+        with self.database.session() as connection:
+            connection.execute(
+                "UPDATE spec_store SET is_active = 0 WHERE spec_id = ?",
+                (spec_id,),
+            )
+            if version is None:
+                return
+            connection.execute(
+                """
+                INSERT INTO spec_store (spec_id, version, is_active, promoted_at, notes)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(spec_id, version) DO UPDATE SET
+                    is_active = excluded.is_active,
+                    promoted_at = excluded.promoted_at,
+                    notes = COALESCE(excluded.notes, spec_store.notes)
+                """,
+                (spec_id, version, int(is_active), stamp, notes),
+            )
+
+    def save_rejected(
+        self,
+        *,
+        spec_id: str,
+        version: int,
+        candidate_key: str,
+        title: str,
+        rationale: str,
+        reason: str,
+        source: str,
+        research_report: ResearchReport | None = None,
+        scope: str = "FBS-vs-FBS",
+        min_support: int = 30,
+        created_at: datetime | None = None,
+    ) -> None:
+        """Persist a candidate that produced no usable spec, with its reason.
+
+        The row keeps the proposed rule when the report had one (so the gate's
+        refusal is auditable); a prose-only candidate gets an inert placeholder
+        rule that is never activated or returned by ``list``.
+        """
+
+        proposed = research_report.proposed_rule if research_report is not None else None
+        rule = proposed or RuleSpec(field="__rejected__", op=RuleOp.EQ, value=0)
+        required = list(research_report.required_fields) if research_report is not None else []
+        if rule.field not in required:
+            required = [rule.field, *required]
+        spec = PreconditionSpec(
+            spec_id=spec_id,
+            version=version,
+            candidate_key=candidate_key,
+            title=title,
+            rationale=rationale or title,
+            rule=rule,
+            required_fields=required,
+            scope=scope,
+            min_support=min_support,
+            citations=list(research_report.citations) if research_report is not None else [],
+            source=source,
+            status=PreconditionStatus.REJECTED,
+            created_at=created_at,
+        )
+        self.save(
+            spec,
+            research_report=research_report,
+            rejection_reason=reason,
+            created_at=created_at,
+        )
 
     def activate(
         self,
@@ -822,6 +1001,41 @@ class LabelsRepository:
                     label.labeler_version,
                     utc_iso(label.labeled_at),
                 ),
+            )
+
+    def save_many(self, labels: list[LabeledGame]) -> None:
+        """Upsert a batch of labels in one transaction (same key as ``save``)."""
+
+        if not labels:
+            return
+        with self.database.session() as connection:
+            connection.executemany(
+                """
+                INSERT INTO labeled_games (
+                    label_id, game_id, spec_id, spec_version, label, evaluable,
+                    evidence_json, labeler_version, labeled_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(game_id, spec_id, spec_version) DO UPDATE SET
+                    label = excluded.label,
+                    evaluable = excluded.evaluable,
+                    evidence_json = excluded.evidence_json,
+                    labeler_version = excluded.labeler_version,
+                    labeled_at = excluded.labeled_at
+                """,
+                [
+                    (
+                        label.label_id,
+                        label.game_id,
+                        label.spec_id,
+                        label.spec_version,
+                        label.label,
+                        int(label.evaluable),
+                        canonical_json([item.model_dump(mode="json") for item in label.evidence]),
+                        label.labeler_version,
+                        utc_iso(label.labeled_at),
+                    )
+                    for label in labels
+                ],
             )
 
     def get(self, label_id: str) -> LabeledGame | None:
@@ -1472,6 +1686,7 @@ __all__ = [
     "CoverageGameRow",
     "EvidenceLink",
     "Repositories",
+    "SpecRow",
     "StoredFeature",
     "StoredField",
     "StoredGame",

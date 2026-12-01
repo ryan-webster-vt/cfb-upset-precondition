@@ -4,6 +4,13 @@
 **Probe version:** p0.1  
 **Status legend:** PASS = verified live; FAIL = unavailable/contrary to plan; SKIP = no credential/endpoint; PARTIAL = observed but incomplete.
 
+> **2026-12-01 addendum.** The probe snapshot below is from 2026-11-22 and is left intact as the P0
+> record. Since then, Deep Research was connected through the local stdio→HTTP bridge
+> (`scripts/deep_research_bridge.py`, `POST /mcp` on `127.0.0.1:8765`, AD-040) and
+> `gpt-oss-120b` was verified as the JSON extractor (AD-039). The Deep Research/MCP rows therefore
+> show `SKIP` for the 2026-11-22 probe but the live P4 path is available; Brave/Fetch remain
+> unconfigured (needed from P7).
+
 ## Summary
 
 | Status | Count |
@@ -62,7 +69,8 @@
 ## Chosen backends (P0.8)
 
 - **scorer (D1):** d3_mini via POST /systemone (primary); calibrated_rules fallback
-- **research provider (D2):** seeded_literature (no MCP endpoint configured)
+- **research provider (D2):** seeded_literature offline; `mcp_deep_research` via the local bridge
+  when `DEEP_RESEARCH_BASE_URL` is set (bridge added 2026-12-01, AD-040)
 - **weather (D3):** open_meteo historical forecast; WEATHER_LEAD_HOURS_MAX=6 (recorded actual lead)
 - **embeddings (D8):** ollama qwen3-embedding:8b (4096-d, primary); ARC Qwen3-Embedding-4B (2560-d, optional)
 - **odds / venues (D17):** CFBD /lines + /venues primary; ESPN open + strength proxy fallback

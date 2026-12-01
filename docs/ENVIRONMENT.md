@@ -44,6 +44,31 @@ streamlit run app.py # fixture walking skeleton (offline)
 `python scripts/probe.py --write` is the direct probe entry point. Add `--deep-limits` only when
 the shared `systemone` window is idle; it holds four requests for the queue-timeout path.
 
+## Research (P4)
+
+```bash
+make bridge     # terminal 1: stdio Deep Research server -> POST /mcp on 127.0.0.1:8765
+make research   # terminal 2: research 20 candidates into versioned specs on data/cfb.db
+
+# offline / deterministic alternatives
+python -m cfb_upset.pipelines.build_preconditions --stage research --provider seeded
+python -m cfb_upset.pipelines.build_preconditions --stage research --only away_short_rest --bump
+
+# re-run extraction/gate/persistence on answers already stored in a database
+cp data/cfb.db /tmp/replay.db
+python scripts/replay_research.py --from-db data/cfb.db --db /tmp/replay.db \
+    --only away_short_rest --report-dir /tmp/replay_reports
+```
+
+`RESEARCH_PROVIDER=auto` uses the seeded catalog when `DEEP_RESEARCH_BASE_URL` is empty and the
+MCP prose provider otherwise. The MCP path needs `VT_ARC_EXTRACTOR_MODEL` (default
+`gpt-oss-120b`) and `LLM_MODE` not set to `off`. The CLI writes
+`reports/research_<timestamp>.md`/`.json`. As of 2026-12-01 the code and 32 P4 tests are green,
+but the real-corpus gate run has not been executed (`PROGRESS.md`, B8). Live Deep Research is wired
+and was verified with real calls; the owner stopped the live smoke loop (AD-042), and smoke 1's
+stored answer was replayed into the first active live-sourced spec (AD-043). Use `--provider seeded`
+for the gate.
+
 ## Credentials
 
 `.env` is git-ignored and never committed. Copy `.env.example` when starting from a fresh clone.

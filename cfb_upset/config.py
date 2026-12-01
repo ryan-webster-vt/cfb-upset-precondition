@@ -41,7 +41,9 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("VT_ARC_BASE_URL", "OPEN_AI_ENDPOINT"),
     )
     vt_arc_model: str = "GLM-5.3"
-    vt_arc_extractor_model: str = "GLM-5.3"
+    # GLM-5.3 emits long reasoning instead of JSON for extraction prompts;
+    # gpt-oss-120b returned the draft contract directly in the live probe.
+    vt_arc_extractor_model: str = "gpt-oss-120b"
     vt_arc_adjudicator_model: str = "gpt-oss-120b"
     vt_arc_decision_endpoint: str = "/systemone"
     vt_arc_decision_model: str = "decision.vllm-sr/d3-mini"
@@ -64,6 +66,8 @@ class Settings(BaseSettings):
     brave_base_url: str = "https://api.search.brave.com/res/v1"
     fetch_base_url: str = ""
     deep_research_base_url: str = ""
+    deep_research_tool: str = "deep_research"
+    deep_research_timeout_s: float = 1800.0
     research_provider: str = "auto"
     # Stored as CSV because pydantic-settings would otherwise require JSON for
     # list fields; the public properties below expose parsed lists.
@@ -173,6 +177,8 @@ class Settings(BaseSettings):
             )
         if self.worker_count < 1:
             raise ValueError("WORKER_COUNT must be at least 1")
+        if self.deep_research_timeout_s <= 0:
+            raise ValueError("DEEP_RESEARCH_TIMEOUT_S must be positive")
         for name in ("confirm_threshold", "drop_threshold", "alert_threshold"):
             value = getattr(self, name)
             if not 0.0 <= value <= 1.0:

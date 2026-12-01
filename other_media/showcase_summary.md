@@ -6,7 +6,10 @@
 
 Ryan Webster, ADS 5984 Agentic AI in Practice, Virginia Tech.
 
-Status: (planned) Design-only repo; everything below is the specified design.
+Status (2026-12-01): implemented and gated through P3 (corpus, features, splits, labels); P4's
+research/spec-store stack is implemented and offline-tested with its real-corpus gate run pending.
+The monitoring, scoring, UI, and evaluation sections below remain the specified design (P5–P12).
+Live state: `PROGRESS.md`.
 
 ## 2. The problem
 

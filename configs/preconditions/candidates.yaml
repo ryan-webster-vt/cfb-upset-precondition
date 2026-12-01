@@ -1,0 +1,537 @@
+# Canonical P4 research catalog.
+#
+# One entry per candidate precondition. A candidate is a *research brief*, not a
+# validated rule: `proposed_rule` is the operational form the seeded literature
+# provider proposes, and the P4 gate still checks the field against the actual
+# P3 `features_v1` coverage before anything is activated.
+#
+# `rejection_hint` is used only when a candidate has no `proposed_rule`: it makes
+# the reason for a prose-only candidate auditable instead of a silent drop.
+#
+# Citations are curated public landing pages for the seeded fallback (D2). They
+# are not scraped quotes; the report records the provider mode so a reader can
+# tell a seeded catalog from a live Deep Research pass.
+
+catalog_version: "research-v1"
+candidates:
+  # ------------------------------------------------------------------
+  # Operational candidates (16). Every field below exists in features_v1.
+  # ------------------------------------------------------------------
+  - key: away_short_rest
+    title: "Away team on short rest"
+    definition: >-
+      The away team played its previous game fewer than six days before
+      kickoff, leaving less recovery and preparation time than a normal week.
+    query: >-
+      Does short rest for the road team increase the probability that the
+      favourite loses, and what rest-day threshold is operationally useful?
+    threshold_hints:
+      - "Fewer than 6 days between the previous kickoff and this kickoff (<= 5 rest days)."
+    moderators:
+      - "Travel distance and time-zone change compound fatigue."
+      - "A bye or a Thursday-to-Saturday turnaround changes the recovery window."
+    counter_evidence:
+      - "Some programs treat short weeks as a competitive advantage through routine."
+    proposed_rule:
+      field: rest_days_away
+      op: le
+      value: 5
+      units: days
+      missing_policy: unknown
+    required_fields: [rest_days_away]
+    min_support: 30
+    citations:
+      - title: "ESPN College Football — team schedules and results"
+        url: "https://www.espn.com/college-football/"
+        source: seeded_literature
+      - title: "Sports Reference — college football school schedules"
+        url: "https://www.sports-reference.com/cfb/"
+        source: seeded_literature
+
+  - key: away_short_week
+    title: "Away team on a short week"
+    definition: >-
+      The away team is flagged by the feature builder as having played within
+      the previous six days, a binary version of the short-rest signal.
+    query: >-
+      Is a binary short-week flag for the road team associated with a higher
+      upset rate after controlling for market strength?
+    threshold_hints:
+      - "short_week_away = 1."
+    moderators:
+      - "A short week after a road game is more costly than after a home game."
+    counter_evidence:
+      - "Short-week flags overlap heavily with rest days, so the incremental signal may be small."
+    proposed_rule:
+      field: short_week_away
+      op: eq
+      value: 1
+      units: flag
+      missing_policy: unknown
+    required_fields: [short_week_away]
+    min_support: 30
+    citations:
+      - title: "CBS Sports — college football weekly schedule analysis"
+        url: "https://www.cbssports.com/college-football/"
+        source: seeded_literature
+
+  - key: home_post_bye
+    title: "Home team returning from a bye"
+    definition: >-
+      The home team had at least fourteen days between games, which can produce
+      either extra preparation or rust and a loss of rhythm.
+    query: >-
+      Does a home team returning from a bye face a higher or lower upset risk,
+      and is the effect stable across seasons?
+    threshold_hints:
+      - "post_bye_home = 1 (rest_days_home >= 14)."
+    moderators:
+      - "Bye timing relative to a ranked opponent or a rivalry game."
+    counter_evidence:
+      - "Extra preparation may help the favourite, reversing the proposed direction."
+    proposed_rule:
+      field: post_bye_home
+      op: eq
+      value: 1
+      units: flag
+      missing_policy: unknown
+    required_fields: [post_bye_home]
+    min_support: 30
+    citations:
+      - title: "ESPN College Football — bye weeks and scheduling"
+        url: "https://www.espn.com/college-football/"
+        source: seeded_literature
+
+  - key: away_long_travel
+    title: "Away team travelling more than 1,500 km"
+    definition: >-
+      The great-circle distance from the away team's home venue to the game
+      venue exceeds 1,500 km, a proxy for travel fatigue.
+    query: >-
+      Does long road travel raise upset risk for the visiting team, and what
+      distance threshold separates meaningful travel from routine trips?
+    threshold_hints:
+      - "travel_km_away >= 1500 km."
+    moderators:
+      - "Time-zone shift, altitude, and kickoff time interact with distance."
+    counter_evidence:
+      - "Power-conference teams routinely travel long distances without a measurable effect."
+    proposed_rule:
+      field: travel_km_away
+      op: ge
+      value: 1500
+      units: km
+      missing_policy: unknown
+    required_fields: [travel_km_away]
+    min_support: 30
+    citations:
+      - title: "Sports Reference — college football travel and venue data"
+        url: "https://www.sports-reference.com/cfb/"
+        source: seeded_literature
+
+  - key: away_timezone_shift
+    title: "Away team crossing two or more time zones"
+    definition: >-
+      The away team's body-clock shift between its home time zone and the game
+      venue is at least two hours.
+    query: >-
+      Does a two-hour-or-greater time-zone shift for the road team increase the
+      chance the favourite loses?
+    threshold_hints:
+      - "tz_delta_away >= 2 hours."
+    moderators:
+      - "West-to-east travel is usually harder than east-to-west travel."
+      - "A neutral-site game can remove the home-field advantage that normally offsets travel."
+    counter_evidence:
+      - "Teams often travel a day early, which may neutralise the shift."
+    proposed_rule:
+      field: tz_delta_away
+      op: ge
+      value: 2
+      units: hours
+      missing_policy: unknown
+    required_fields: [tz_delta_away]
+    min_support: 30
+    citations:
+      - title: "ESPN College Football — travel and kickoff times"
+        url: "https://www.espn.com/college-football/"
+        source: seeded_literature
+
+  - key: high_altitude_home
+    title: "High-altitude home venue"
+    definition: >-
+      The game is played at a venue at least 1,200 metres above sea level,
+      where visiting teams may tire faster.
+    query: >-
+      Does playing at high altitude raise the home team's upset resistance or
+      increase the chance the favourite loses?
+    threshold_hints:
+      - "altitude_m >= 1200 m."
+    moderators:
+      - "The visiting team's own altitude exposure and acclimatisation window."
+    counter_evidence:
+      - "Only a small number of FBS venues clear the threshold, so power may be low."
+    proposed_rule:
+      field: altitude_m
+      op: ge
+      value: 1200
+      units: m
+      missing_policy: unknown
+    required_fields: [altitude_m]
+    min_support: 30
+    citations:
+      - title: "Sports Reference — college football stadium reference"
+        url: "https://www.sports-reference.com/cfb/"
+        source: seeded_literature
+
+  - key: home_lookahead_ranked
+    title: "Home team looking ahead to a ranked opponent"
+    definition: >-
+      The home team's next opponent is ranked in the top ten, creating a
+      classic look-ahead spot against the current opponent.
+    query: >-
+      Does a ranked next-week opponent make the home team more vulnerable to an
+      upset this week?
+    threshold_hints:
+      - "look_ahead_rank_home <= 10."
+    moderators:
+      - "The current opponent's own rank and the gap between games."
+    counter_evidence:
+      - "Coaches publicly reject look-ahead narratives; the effect may be media-driven."
+    proposed_rule:
+      field: look_ahead_rank_home
+      op: le
+      value: 10
+      units: rank
+      missing_policy: unknown
+    required_fields: [look_ahead_rank_home]
+    min_support: 30
+    citations:
+      - title: "CBS Sports — college football look-ahead spots"
+        url: "https://www.cbssports.com/college-football/"
+        source: seeded_literature
+
+  - key: away_lookahead_ranked
+    title: "Away team looking ahead to a ranked opponent"
+    definition: >-
+      The away team's next opponent is ranked in the top ten, so the road team
+      may be distracted by the following week's marquee game.
+    query: >-
+      Does a ranked next-week opponent increase the road team's upset risk in
+      the current game?
+    threshold_hints:
+      - "look_ahead_rank_away <= 10."
+    moderators:
+      - "A road game already carries travel and crowd costs."
+    counter_evidence:
+      - "The next-week opponent may be irrelevant if the current game is a conference matchup."
+    proposed_rule:
+      field: look_ahead_rank_away
+      op: le
+      value: 10
+      units: rank
+      missing_policy: unknown
+    required_fields: [look_ahead_rank_away]
+    min_support: 30
+    citations:
+      - title: "ESPN College Football — weekly matchup previews"
+        url: "https://www.espn.com/college-football/"
+        source: seeded_literature
+
+  - key: home_win_streak_letdown
+    title: "Home team riding a three-game win streak"
+    definition: >-
+      The home team won each of its last three games, a proxy for the
+      letdown-after-success mechanism.
+    query: >-
+      Are home teams on a three-game win streak more likely to be upset in the
+      next game, especially as a favourite?
+    threshold_hints:
+      - "last3_win_pct_home >= 1.0."
+    moderators:
+      - "The quality of the opponents during the streak and the current market line."
+    counter_evidence:
+      - "A win streak may reflect genuine improvement rather than complacency."
+    proposed_rule:
+      field: last3_win_pct_home
+      op: ge
+      value: 1.0
+      units: ratio
+      missing_policy: unknown
+    required_fields: [last3_win_pct_home]
+    min_support: 30
+    citations:
+      - title: "Sports Reference — college football team game logs"
+        url: "https://www.sports-reference.com/cfb/"
+        source: seeded_literature
+
+  - key: away_hot_form
+    title: "Away team in strong recent form"
+    definition: >-
+      The away team won at least two of its last three games, a binary form
+      signal for a live underdog.
+    query: >-
+      Does strong recent road-team form predict upsets beyond the market line?
+    threshold_hints:
+      - "last3_win_pct_away >= 0.667."
+    moderators:
+      - "Opponent strength during the three-game window."
+    counter_evidence:
+      - "The market may already incorporate recent results."
+    proposed_rule:
+      field: last3_win_pct_away
+      op: ge
+      value: 0.667
+      units: ratio
+      missing_policy: unknown
+    required_fields: [last3_win_pct_away]
+    min_support: 30
+    citations:
+      - title: "ESPN College Football — team form and results"
+        url: "https://www.espn.com/college-football/"
+        source: seeded_literature
+
+  - key: home_cold_form
+    title: "Home team in poor recent form"
+    definition: >-
+      The home team won at most one of its last three games, marking a
+      vulnerable favourite or a weak home side.
+    query: >-
+      Does poor home-team form increase upset risk after accounting for market
+      strength?
+    threshold_hints:
+      - "last3_win_pct_home <= 0.333."
+    moderators:
+      - "Injury news and opponent quality are not in the feature set."
+    counter_evidence:
+      - "A cold streak can regress toward the mean rather than persist."
+    proposed_rule:
+      field: last3_win_pct_home
+      op: le
+      value: 0.333
+      units: ratio
+      missing_policy: unknown
+    required_fields: [last3_win_pct_home]
+    min_support: 30
+    citations:
+      - title: "CBS Sports — college football team trends"
+        url: "https://www.cbssports.com/college-football/"
+        source: seeded_literature
+
+  - key: away_strong_recent_margin
+    title: "Away team with a strong recent scoring margin"
+    definition: >-
+      The away team's average scoring margin over its last three games is at
+      least ten points, indicating it is playing well entering the matchup.
+    query: >-
+      Does a strong recent road-team scoring margin predict upsets?
+    threshold_hints:
+      - "last3_point_diff_away >= 10 points per game."
+    moderators:
+      - "Margin is sensitive to opponent strength and garbage-time scoring."
+    counter_evidence:
+      - "Recent margin may be a noisy proxy for true team strength."
+    proposed_rule:
+      field: last3_point_diff_away
+      op: ge
+      value: 10
+      units: points/game
+      missing_policy: unknown
+    required_fields: [last3_point_diff_away]
+    min_support: 30
+    citations:
+      - title: "Sports Reference — college football scoring margins"
+        url: "https://www.sports-reference.com/cfb/"
+        source: seeded_literature
+
+  - key: home_weak_recent_margin
+    title: "Home team with a weak recent scoring margin"
+    definition: >-
+      The home team's average scoring margin over its last three games is at
+      most minus seven points, a warning sign for a favoured home side.
+    query: >-
+      Does a weak recent home-team scoring margin raise upset risk?
+    threshold_hints:
+      - "last3_point_diff_home <= -7 points per game."
+    moderators:
+      - "The opponents faced during the window."
+    counter_evidence:
+      - "A few blowout losses can dominate a three-game average."
+    proposed_rule:
+      field: last3_point_diff_home
+      op: le
+      value: -7
+      units: points/game
+      missing_policy: unknown
+    required_fields: [last3_point_diff_home]
+    min_support: 30
+    citations:
+      - title: "ESPN College Football — team scoring and results"
+        url: "https://www.espn.com/college-football/"
+        source: seeded_literature
+
+  - key: away_weak_defense
+    title: "Away team allowing at least 30 points per game"
+    definition: >-
+      The away team's season defensive scoring average is at least 30 points
+      per game, giving the home side a path to an upset.
+    query: >-
+      Does a weak road-team defense increase the chance the favourite loses?
+    threshold_hints:
+      - "defensive_allow_away >= 30 points per game."
+    moderators:
+      - "Pace of play and opponent offensive strength."
+    counter_evidence:
+      - "A high-scoring offense can offset a weak defense, and the market knows it."
+    proposed_rule:
+      field: defensive_allow_away
+      op: ge
+      value: 30
+      units: points/game
+      missing_policy: unknown
+    required_fields: [defensive_allow_away]
+    min_support: 30
+    citations:
+      - title: "Sports Reference — college football defensive statistics"
+        url: "https://www.sports-reference.com/cfb/"
+        source: seeded_literature
+
+  - key: moderate_market_favorite
+    title: "Moderate market favourite (7 to 14 points)"
+    definition: >-
+      The opening spread is between seven and fourteen points, the band where
+      upset risk is neither negligible nor already priced as a coin flip.
+    query: >-
+      Is the moderate-favourite band more upset-prone than the extremes after
+      controlling for team strength?
+    threshold_hints:
+      - "7 <= spread_open_abs <= 14 points."
+    moderators:
+      - "Home/away status and the favourite's recent form."
+    counter_evidence:
+      - "The market line is the strongest single predictor and may already be efficient."
+    proposed_rule:
+      field: spread_open_abs
+      op: between
+      value: 7
+      value2: 14
+      units: points
+      missing_policy: unknown
+    required_fields: [spread_open_abs]
+    min_support: 30
+    citations:
+      - title: "CBS Sports — college football odds and lines"
+        url: "https://www.cbssports.com/college-football/"
+        source: seeded_literature
+
+  - key: away_market_favorite
+    title: "Away team is the market favourite"
+    definition: >-
+      The market favourite is the visiting team, a spot where crowd and travel
+      factors can work against the favourite.
+    query: >-
+      Are road favourites more likely to lose outright than home favourites
+      with the same spread?
+    threshold_hints:
+      - "is_favorite_away = 1."
+    moderators:
+      - "Neutral-site games remove the home crowd."
+    counter_evidence:
+      - "The line already reflects home-field advantage."
+    proposed_rule:
+      field: is_favorite_away
+      op: eq
+      value: 1
+      units: flag
+      missing_policy: unknown
+    required_fields: [is_favorite_away]
+    min_support: 30
+    citations:
+      - title: "ESPN College Football — betting lines and matchup data"
+        url: "https://www.espn.com/college-football/"
+        source: seeded_literature
+
+  # ------------------------------------------------------------------
+  # Non-operational candidates (4). These still produce a stored rejection
+  # with a specific reason; they are never silently dropped.
+  # ------------------------------------------------------------------
+  - key: revenge_game
+    title: "Revenge game"
+    definition: >-
+      A team is playing an opponent that beat it in the previous season, and
+      motivation from that loss is expected to raise its effort.
+    query: >-
+      Does a previous-season loss to the same opponent predict an upset in the
+      rematch?
+    threshold_hints:
+      - "The prior-season result and opponent identity are required."
+    moderators:
+      - "Roster turnover and changed coaching staffs weaken the revenge mechanism."
+    counter_evidence:
+      - "Revenge is a narrative construct with little consistent predictive evidence."
+    rejection_hint: >-
+      No prior-season opponent/result field exists in features_v1, so revenge
+      cannot be operationalized without extending the corpus.
+
+  - key: new_coach
+    title: "New head coach"
+    definition: >-
+      A team is playing under a first-year head coach, which may produce
+      scheme transition and roster fit problems.
+    query: >-
+      Does a first-year head coach increase a team's upset risk?
+    threshold_hints:
+      - "A coaching-change or tenure field is required."
+    moderators:
+      - "Coordinator continuity and returning production."
+    counter_evidence:
+      - "New coaches can improve a program immediately, and the market adjusts."
+    rejection_hint: >-
+      features_v1 contains no coaching-change or tenure field, so the
+      candidate is not operationalizable in this phase.
+
+  - key: turnover_luck_regression
+    title: "Turnover-luck regression"
+    definition: >-
+      A team's win total is propped up by an unusually high turnover margin
+      that is expected to regress toward the mean.
+    query: >-
+      Does positive turnover luck predict a future upset?
+    threshold_hints:
+      - "Season-to-date turnovers forced and lost are required."
+    moderators:
+      - "Quarterback quality and defensive scheme affect turnover rates."
+    counter_evidence:
+      - "Turnover margin can be a repeatable skill rather than pure luck."
+    rejection_hint: >-
+      features_v1 does not contain turnover counts, so turnover-luck
+      regression cannot be computed deterministically.
+
+  - key: weather_wind
+    title: "High wind at kickoff"
+    definition: >-
+      Forecast wind at kickoff is at least 20 km/h, which can suppress passing
+      and increase variance.
+    query: >-
+      Does forecast wind speed at kickoff increase upset risk?
+    threshold_hints:
+      - "wind_kph >= 20 km/h."
+    moderators:
+      - "Rain, temperature, and the teams' passing tendencies."
+    counter_evidence:
+      - "Weather affects both teams and may be priced into the market."
+    proposed_rule:
+      field: wind_kph
+      op: ge
+      value: 20
+      units: km/h
+      missing_policy: unknown
+    required_fields: [wind_kph]
+    min_support: 30
+    citations:
+      - title: "NCAA — football weather and game operations"
+        url: "https://www.ncaa.com/sports/football/fbs"
+        source: seeded_literature
+    rejection_hint: >-
+      Wind is not present in features_v1 (weather is deferred to P7), so the
+      proposed rule is not evaluable on the current corpus.

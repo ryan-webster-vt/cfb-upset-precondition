@@ -65,8 +65,79 @@ FIELD_REGISTRY: dict[str, FieldSpec] = {
         _field("altitude_m", "number", "m", "Venue altitude"),
         _field("short_week_home", "boolean", None, "Home team played within the previous 6 days"),
         _field("short_week_away", "boolean", None, "Away team played within the previous 6 days"),
+        # --- P3 feature names (P4 gate / P5 labeler) ---
+        _field("post_bye_home", "boolean", None, "Home team is returning from a bye"),
+        _field("post_bye_away", "boolean", None, "Away team is returning from a bye"),
+        _field("tz_delta_away", "number", "hours", "Time-zone shift for the away team"),
+        _field("tz_delta_home", "number", "hours", "Time-zone shift for the home team"),
+        _field("look_ahead_rank_home", "integer", "rank", "Rank of the home team's next opponent"),
+        _field("look_ahead_rank_away", "integer", "rank", "Rank of the away team's next opponent"),
+        _field("last3_win_pct_home", "number", "ratio", "Home team win rate over its last 3 games"),
+        _field("last3_win_pct_away", "number", "ratio", "Away team win rate over its last 3 games"),
+        _field(
+            "last3_point_diff_home",
+            "number",
+            "points/game",
+            "Home team point differential over its last 3 games",
+        ),
+        _field(
+            "last3_point_diff_away",
+            "number",
+            "points/game",
+            "Away team point differential over its last 3 games",
+        ),
+        _field(
+            "defensive_allow_home", "number", "points/game", "Home team points allowed per game"
+        ),
+        _field(
+            "defensive_allow_away", "number", "points/game", "Away team points allowed per game"
+        ),
+        _field("spread_open_abs", "number", "points", "Absolute opening spread"),
+        _field("is_favorite_home", "boolean", None, "Home team is the market favourite"),
+        _field("is_favorite_away", "boolean", None, "Away team is the market favourite"),
     )
 }
+
+
+# The fields the P3 builder actually materialises in ``features_v1``. The P0
+# walking-skeleton fixtures still reference legacy demo names (``is_night_game``,
+# ``lookahead_next_rank``, ...), so those stay in the registry for the offline
+# app; a labeled historical corpus may only reference the names below. Keeping
+# this set explicit is what stops a plausible-but-uncomputed field from silently
+# becoming an all-UNKNOWN label.
+FEATURE_V1_FIELDS: frozenset[str] = frozenset(
+    {
+        "altitude_m",
+        "defensive_allow_away",
+        "defensive_allow_home",
+        "is_favorite_away",
+        "is_favorite_home",
+        "last3_point_diff_away",
+        "last3_point_diff_home",
+        "last3_win_pct_away",
+        "last3_win_pct_home",
+        "look_ahead_rank_away",
+        "look_ahead_rank_home",
+        "post_bye_away",
+        "post_bye_home",
+        "rest_days_away",
+        "rest_days_home",
+        "short_week_away",
+        "short_week_home",
+        "spread_open_abs",
+        "travel_km_away",
+        "tz_delta_away",
+        "tz_delta_home",
+    }
+)
+
+
+def feature_fields(feature_version: str = "features_v1") -> frozenset[str]:
+    """Return the rule fields available for a materialised feature version."""
+
+    if feature_version != "features_v1":
+        raise ContractError(f"no field registry for feature version {feature_version!r}")
+    return FEATURE_V1_FIELDS
 
 
 def require_field(field_name: str) -> FieldSpec:

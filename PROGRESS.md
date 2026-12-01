@@ -2,26 +2,32 @@
 
 **Persistent state for implementation.** Read `IMPLEMENTATION_PLAN.md` first; this file records
 what is actually done, what is next, what is blocked, and why decisions were made.
-**Plan version:** 1.3 (2026-11-22)
-**Status:** `P3 COMPLETE` (2026-11-22) — leakage-safe features, the favourite policy, the
-mandated 2021–23/2024/2025 splits, and evaluation-only labels are built from the **3,730-game**
-corpus. `game_features` holds **212,610** rows with **0** admissible values at/after kickoff;
-`data/features_v1.parquet` and `data/labels_v1.parquet` are reproducible offline. Market context:
-CFBD open **2,215**, ESPN open **3**, strength proxy **1,512**; moneyline **2,131**, spread-mapped
-**87**, unavailable **1,512**; labels **1,140** upsets. `P2 COMPLETE`, `P1 COMPLETE`, and
-`P0 COMPLETE` remain the baseline. Current suite: **332 passed · 11 skipped** in the canonical
-`ads_5984` env (Python 3.12.13, `chromadb==1.1.1`; live tests skip unless `RUN_LIVE=1`);
-`ruff` + `black --check` clean; `store.db --verify` → `status: OK` (3,730 games, 212,610 feature
-rows, 79,737 field rows, 856 venues).
-**Owner hold (2026-11-22):** do **not** start Phase 4 until explicitly approved. Work stops at the
-committed P3 gate.
+**Plan version:** 1.3 (2026-11-22); P4 progress recorded 2026-12-01.
+**Status:** `P4 IN PROGRESS` (2026-12-01) — the research stack is implemented and offline-tested in
+the working tree: the 20-candidate catalog, `Research Worker`, JSON-only LLM extractor, the
+operationalizability gate, canonical-hash dedupe, versioned spec store, the
+`build_preconditions --stage research` CLI, and the local Deep Research stdio→HTTP bridge
+(AD-039/AD-040). Live Deep Research was verified in pieces (two real tool calls, 5 citations, and a
+valid extracted rule), but the owner stopped the live smoke loop (AD-042), so **the P4 gate run will
+use `--provider seeded`**. **The real-corpus research run has not been executed**, so `precondition_spec`
+and `spec_store` still hold **0** rows and no `reports/research_*` evidence exists; the P4 gate
+(≥12 operational specs, exactly one call per candidate, versioning intact) is therefore
+**unproven**. `P3 COMPLETE` remains the last *gated* phase: **212,610** feature rows with **0**
+admissible values at/after kickoff, splits **2,216/752/762**, labels **1,140** upsets, offline
+parquet rebuild bit-identical. `P2`, `P1`, and `P0` remain complete.
+Current suite: **364 passed · 11 skipped** (375 collected) for the **P4 change set** (session 12) in the
+canonical `ads_5984` env (Python 3.12.13, `chromadb==1.1.1`; live tests skip unless `RUN_LIVE=1`);
+`ruff` + `black --check` clean on the P4 paths (116 files); `store.db --verify` → `status: OK` (3,730
+games, 212,610 feature rows, 79,737 field rows, 856 venues, 0 spec rows). The tree also contains
+in-progress P5 labeler files (uncommitted, session 12 note); 2 of their tests currently fail and the
+whole-suite count moves with that work.
+**Owner approval (2026-12-01):** P4 work was explicitly authorised (AD-039/AD-040); the earlier
+"do not start P4" hold is lifted. Remaining P4 work is the gate run plus close-out, not
+implementation.
 Capability matrix: **36 PASS · 1 PARTIAL · 5 SKIP · 0 FAIL**, regenerated during P0 in the same
 env. Pre-flight and live capability capture are recorded in §5; generated evidence is in
 `docs/CAPABILITIES.md`.
 **Feature freeze:** 2026-12-01 · **Showcase:** 2026-12-03 17:00
-
-> Plan-mode note: this file lives in `/home/ryanw07/.opencode/plan` because Plan mode restricts
-> writes. Copy it to the repo root when implementation begins.
 
 ---
 
@@ -49,8 +55,8 @@ env. Pre-flight and live capability capture are recorded in §5; generated evide
 | P1 | Contracts, SQLite, adapters, provenance | `[x]` | 0001 schema init/verify + 301 tests + adapter parity |
 | P2 | Historical corpus ingestion | `[x]` | 3,730 games (732–762/season), 0 leaked fields, dedupe PASS, coverage reports, fault isolation + R6 timing |
 | P3 | Leakage-safe features, favourite, splits | `[x]` | 212,610 rows / 0 leaked, CFBD→ESPN→proxy market, disjoint splits, availability + sentinel/delete audits |
-| P4 | Precondition research + spec store | `[ ]` | ≥12 operational specs, 1 call/candidate |
-| P5 | Deterministic labeler + screen | `[ ]` | full label table, identical hashes ×3 |
+| P4 | Precondition research + spec store | `[~]` | code + 30 offline tests done; real-DB run and ≥12-operational-spec gate evidence **pending** |
+| P5 | Deterministic labeler + screen | `[~]` | labeler/screen/report/hash code + 43 offline tests done; real-corpus labeling and the ×3-hash gate **blocked on P4 specs** |
 | P6 | Stats validation, audit, Chroma | `[ ]` | FDR table + promotions + precision/recall |
 | P7 | Daily slate + monitor pipeline | `[ ]` | cached, parallel, cited run |
 | P8 | Upset-Scorer + backtest harness | `[ ]` | model artifact + metrics on 2025 |
@@ -67,23 +73,84 @@ env. Pre-flight and live capability capture are recorded in §5; generated evide
 | --- | --- | --- | --- | --- |
 | B1 | ~~`.env` empty; no VT ARC credentials~~ **Resolved 2026-11-22**: `.env` (untracked, git-ignored) now holds `OPEN_AI_API_KEY`, `OPEN_AI_ENDPOINT`, `OLLAMA_ENDPOINT`, `EMBED_MODEL`, `CFBD_API_KEY`; ARC `/models` and Ollama both return 200 | none for P0.1 | keep `.env` out of git; `Settings` accepts `OPEN_AI_API_KEY`/`OPEN_AI_ENDPOINT` as aliases | `[x]` |
 | B2 | ~~`systemone` wire schema/auth not captured~~ **Resolved 2026-11-22**: contract captured for `noul`/`choice`/`score`; identical `noul` ×3 and long payload ×2 deterministic; 400/404/413/429 observed; near-8k input 200 with 6,091 tokens. Residual: live 503 queue-timeout not held (shared window) | P8 can proceed from the §4.9.1 contract and fixtures | P8.2b: exercise 503 retry/degrade with mock transport; one controlled live hold only if the window is idle | `[~]` |
-| B3 | No MCP servers configured (Brave/Fetch/Deep Research); Brave endpoint exists but returns 422 without a key | R5/R12/R30 live paths blocked | decide endpoints; otherwise approve D2/D9 seeded fallbacks before P4 | `[!]` |
+| B3 | ~~No MCP servers configured (Brave/Fetch/Deep Research)~~ **Resolved 2026-12-01**: Deep Research is reachable through the local stdio→HTTP bridge (`scripts/deep_research_bridge.py`, `127.0.0.1:8765/mcp`, AD-040); Brave/Fetch remain unconfigured and are only needed from P7 | P4 live research path is unblocked but not used for the gate (AD-042); P7 search/fetch still depends on D9 | `make bridge` for a live call, otherwise use `--provider seeded` (the gate path); bridge is **not** running now | `[x]` |
 | B4 | ~~Embedding width/normalisation unknown~~ **Resolved 2026-11-22**: Ollama `qwen3-embedding:8b` = 4096-d/norm 1.0; ARC `Qwen3-Embedding-4B` = 2560-d/norm 1.0; batch 32 OK. `chromadb==1.1.1` is importable in the canonical `ads_5984` env (P0 rerun) | The embedding stack is verified; only the adapter code remains | P1.11: wrap Chroma with width/metadata assertions (no install needed) | `[x]` |
 | B5 | Showcase night (2026-12-03) may have no FBS slate | live demo risk | approve D12 + pre-warm a real slate | `[~]` (planned) |
 | B6 | ~~CFBD academic key present, but 2021 `spreadOpen` null rate and provider mix are unverified~~ **Resolved 2026-11-22**: 2021 week 1 has 353 lines, **268 (75.9%) `spreadOpen` null**, providers Bovada/Caesars/William Hill/consensus/numberfire/teamrankings; 2025 week 1 is 11.5% null. `/venues` has lat/lon 94.4%, dome 99.6%, elevation 44.4%, timezone 42.6% | The D4 strength-proxy fallback is mandatory for 2021 | P1.4 seeds venues with a CSV fallback for missing geo/altitude/tz | `[x]` |
 | B7 | The ARC gateway exposes **no machine-readable schema**: `GET /api/v1/openapi.json` returns the Open WebUI HTML shell (HTTP 200, `text/html`); `/openapi.json` and `/docs` are 404 | Contract discovery costs live calls and cannot be automated from a spec | mitigated by the captured §4.9.1 fixture + golden responses; re-check after any gateway upgrade | `[x]` |
+| B8 | **P4 gate run not executed.** `precondition_spec` and `spec_store` are empty and no `reports/research_*` file exists, so the ≥12-spec / one-call-per-candidate / versioning evidence is unproven | P4 cannot be marked complete; P5 has nothing to label | run `make research` (seeded or live MCP) and `--bump --only` on the real `data/cfb.db`, then record the report | `[!]` |
+| B9 | **P5 real-corpus label run and gate blocked by B8.** `labeled_games=0` and no `reports/label_*` file exists because `run_labeler` short-circuits with "no active precondition specs" | P5.3/P5.7 evidence and the P5 gate (rows = games × specs, identical hashes ×3) cannot be produced | after B8, run `make labels` / `--stage label --db data/cfb.db`, record the report, then run it twice more for the identical-hash check | `[!]` |
 
 ---
 
 ## 3. Resume here
 
-**Next action:** **hold at the P3 gate.** P3 is implemented, gated, and committed; the owner has
-asked us **not to start Phase 4**. When work resumes, P4.1 is the first task (create
-`configs/preconditions/candidates.yaml` with ~20 candidates plus research briefs, then the
-`Research Worker`/`Research-Orchestrator` skeleton behind the existing `ResearchProvider` seam),
-but only on explicit owner approval. Resolve B3 (MCP vs the approved seeded fallback) before any
-live research path. Do not start P5 until every candidate has an active `precondition_spec` or a
-recorded rejection reason.
+**Next action:** **run the P4 gate (B8) with `--provider seeded`.** All P4 code, the catalog, and 32
+P4 tests are in the working tree but uncommitted. Live Deep Research is wired and was verified in
+pieces (real tool calls + extraction), but a full live run is minutes-to-hours per candidate and the
+owner stopped the live smoke loop (AD-042), so the gate uses the deterministic seeded provider: run
+`make research` (or `--provider seeded`), inspect `reports/research_<ts>.md|json`, and confirm
+active ≥12, `research calls == candidates`, and every candidate either active or rejected with a
+reason. Then prove versioning with `--bump --only <key>`, record the gate evidence in §7, update
+§1/§6, and commit P4.
+
+**Then finish P5 (B9).** The P5 code that does not need specs is already implemented and tested
+(labeler, shared evaluator, screen short-circuit, leakage guard, report, deterministic hash). After
+P4 produces active specs: run `make labels` (or `--stage label --db data/cfb.db`), check
+`rows == games × active specs`, then run it twice more and confirm the three `content_hash` values
+are identical. Record the report and gate evidence, then commit P4+P5 together.
+
+**P4 working-state facts (2026-12-01, gate run pending):**
+- Catalog `configs/preconditions/candidates.yaml` (`research-v1`): **20** candidates — 16 with a
+  `proposed_rule` and 4 with auditable `rejection_hint`s (`revenge_game`, `new_coach`,
+  `turnover_luck_regression`, `weather_wind`). `weather_wind` also has a rule, but the gate rejects
+  it because `wind_kph` is absent from `features_v1`; the seeded provider therefore tops out at
+  **15 active** specs, still above the ≥12 gate.
+- CLI: `python -m cfb_upset.pipelines.build_preconditions --stage research [--provider
+  auto|seeded|mcp] [--only KEY ...] [--bump] [--worker-count N] [--extract-llm] [--db PATH]
+  [--catalog PATH] [--report-dir DIR] [--feature-version features_v1]`; `make research` wraps the
+  default (`--db data/cfb.db`). The CLI refuses to run when `game_features` has no rows for the
+  requested feature version.
+- Provider mode: `RESEARCH_PROVIDER` (default `auto`). `auto` uses `seeded_literature` when
+  `DEEP_RESEARCH_BASE_URL` is empty and the MCP prose provider otherwise. MCP answers are prose, so
+  they always pass through the LLM extractor (`VT_ARC_EXTRACTOR_MODEL=gpt-oss-120b`, AD-039); MCP
+  mode refuses to start when `LLM_MODE=off`.
+- R26: exactly one research call per candidate — the MCP transport uses
+  `RetryConfig(max_attempts=1)` so a slow call degrades to a rejection instead of a second call;
+  the counting fake provider asserts `calls == candidates`.
+- Gate rejections are stored, not dropped: `precondition_spec` keeps a `rejection_reason` row that
+  is never activated. Duplicate canonical rule hashes keep the better-supported winner, store the
+  loser as a duplicate rejection, and appear under "Duplicate merges" in the report (there is no
+  separate merge table).
+- Versioning: `--bump` writes version *n+1*; `spec_store` holds `is_active`, and older versions
+  remain readable. Version 1 + `--bump` → version 2 is covered by an offline test.
+- Bridge: `make bridge` exposes the stdio Deep Research server as `POST /mcp` on `127.0.0.1:8765`
+  (AD-040). It was listening during the 2026-12-01 check; Ollama is also up on `11434`.
+- Reports are written to `reports/research_<timestamp>.md` and `.json`; **none exists yet** because
+  the real-corpus run has not been executed.
+
+**P5 working-state facts (2026-12-01, real label run blocked on B8):**
+- `cfb_upset/domain/labeler.py` defines `LABELER_VERSION="labeler-p5-v1"`, `label_game`,
+  `run_labeler`, `label_content_hash`, `label_id_for`, `SpecLabelCounts`, `LabelRunResult`, and
+  `write_label_report`. Labels map `TRUE→1`, `FALSE→0`, `UNKNOWN→None` (`evaluable=False`).
+- The labeler and the monitor screen both call `domain.rules.evaluate_spec`, so a rule has one
+  meaning in validation and at monitor time (R29). `screen_slate` now returns `[]` without sorting
+  or evaluating when no spec is active.
+- `FEATURE_V1_FIELDS` (21 names) is the explicit labeler boundary; the 11 legacy P0 demo names stay
+  in `FIELD_REGISTRY` for the walking skeleton. `run_labeler` raises `ContractError` if an active
+  spec references a field outside the selected feature version.
+- Every referenced feature is checked through `domain.leakage.admit` with strict
+  `known_at < kickoff`; a post-kickoff row raises `LeakageError` instead of labelling. Missing
+  features are not leakage — they become UNKNOWN.
+- `label_content_hash` excludes `label_id` and `labeled_at`, so repeated runs over the same corpus,
+  specs, and feature version hash identically. `LabelsRepository.save_many` upserts by
+  `(game_id, spec_id, spec_version)`, so re-runs do not duplicate rows.
+- CLI: `python -m cfb_upset.pipelines.build_preconditions --stage label [--seasons ...]
+  [--chunk-size N] [--labeler-version ...] [--db PATH] [--report-dir DIR]`; `make labels` wraps the
+  default. It refuses to run without `features_v1` rows and exits 1 when no spec is active.
+- `data/cfb.db` still has `precondition_spec=0`, `spec_store=0`, `labeled_games=0`; no
+  `reports/label_*` file exists. The real-DB CLI check prints
+  `no active precondition specs; run \`--stage research\` first` and exits 1 (expected).
 
 **P3 close-out facts to carry forward:**
 - Build with `make features` /
@@ -164,11 +231,16 @@ recorded rejection reason.
 - `docs/CAPABILITIES.md` is the generated matrix; `docs/capabilities.json` is its machine view.
 - `.env` is populated and git-ignored. Never print or commit it.
 
-**Working state:** P2 code, tests, fixtures, and docs are complete in the working tree (committed
-with this log entry); P1 is the committed baseline at `f3f2554` and P0 before it. The corpus lives
-in git-ignored `data/cfb.db` and coverage evidence in git-ignored `reports/`. `docs/contracts/`
-holds 34 exported schemas. No real specs or live research provider exist yet, so P4 still depends
-on the B3 decision (seeded fallback vs MCP endpoint).
+**Working state:** `P3` is the committed baseline at `266ce53`. The entire P4+P5 change set is
+**uncommitted**: untracked `cfb_upset/research/`, `agents/research_{worker,orchestrator}`,
+`adapters/mcp_bridge.py`, `pipelines/build_preconditions.py`, `domain/labeler.py`,
+`scripts/deep_research_bridge.py`, `configs/preconditions/`, and eight test modules (including
+`test_rules_matrix.py` and `test_labeler_determinism.py`) plus modified code and docs (config, rules,
+screen, repositories, Makefile, README, `.env.example`, `PROGRESS.md`, `IMPLEMENTATION_PLAN.md`,
+`docs/{CAPABILITIES,ENVIRONMENT}.md`, `other_media/showcase_summary.md`). The corpus and evidence live
+in git-ignored `data/cfb.db` / `reports/`; `docs/contracts/` holds 34 exported schemas. A live Deep
+Research endpoint exists via the local bridge, but no spec has been generated against the real corpus
+yet (B8), so no real label run exists either (B9).
 
 ---
 
@@ -214,6 +286,11 @@ on the B3 decision (seeded fallback vs MCP endpoint).
 | AD-036 | 2026-11-22 | **Default corpus = regular season, completed games.** `ingest_corpus` defaults to `season_type=2` and stores only `FINAL` games; `--include-postseason` appends type 3, and `--include-unplayed` is deliberately not offered (a corpus for labels needs results). | Keeps the per-season count near the ≈700 FBS-vs-FBS gate and prevents 2025 in-progress weeks from inflating `games` with unlabelled rows. Postseason remains available for the P8 backtest without changing the default. | R4, R8, R24 | plan |
 | AD-037 | 2026-11-22 | **P3 releases a result into rolling state only when `prior.kickoff + game_duration < current.kickoff` (strict, 4 h default).** Elo uses the same release queue; every feature row carries an explicit conservative `known_at` and is checked by `leakage.admit`. `upset`/`margin` live only in `data/labels_v1.parquet`. Splits are season-keyed: dev 2021–23, val 2024, test 2025, with disjoint/order/boundary assertions in the builder. Market priority is CFBD `spreadOpen` → ESPN `spread_open` → strength proxy; a proxy game records `market_prob_source=unavailable` instead of inventing a probability. | A same-slate or post-game result must not contaminate an earlier feature; a 4 h allowance covers regulation, halftime, and a small OT delay while keeping `known_at < kickoff` provable. Keeping labels out of `game_features` makes the P3 leakage gate literal. Season-keyed splits prevent row-order shuffles from crossing the dev/val/test boundary. | R10, R24 | plan |
 | AD-038 | 2026-11-22 | **CFBD `/lines` takes `year=`, not `season=`.** The P1 adapter sent `season=`; live calls return HTTP 400. P3 fixes the parameter and the fixture-transport test now asserts `year=2025`. | The bug was hidden by fixtures that ignored unknown query names. Open lines are the primary favourite source, so a silent 400 would have forced every game onto the strength proxy and corrupted the market feature. | R10, R24, R25 | plan |
+| AD-039 | 2026-12-01 | **The P4 extractor uses `gpt-oss-120b` (`VT_ARC_EXTRACTOR_MODEL`), not `GLM-5.3`.** Live probe: GLM-5.3 returned 17,775 chars of reasoning-only content and was truncated at `max_tokens=4096` without a JSON object, twice; `gpt-oss-120b` returned a valid `ResearchDraft` in 1,654 chars. The prompt now also says "do not explain your reasoning", and `required_fields` is normalised to include the rule field when the model copies the schema example. | A reasoning model that never emits the contract cannot satisfy R7/R27; the extractor model is a separate knob from the agent/scorer model, so switching it does not change scoring. | R7, R26, R27 | plan (live probe 2026-12-01) |
+| AD-040 | 2026-12-01 | **Deep Research is connected through a local stdio→HTTP bridge plus prose extraction.** The installed server is a stdio MCP process returning free text; the app's `McpClient` posts JSON-RPC to an HTTP endpoint and the gate needs a `ResearchReport`. `scripts/deep_research_bridge.py` starts the server once, performs the MCP handshake, and exposes `POST /mcp` on `127.0.0.1`; `McpProseResearchProvider` captures the answer + URLs and the LLM extractor shapes the rule. The MCP transport uses `RetryConfig(max_attempts=1)` so a slow call cannot become a second research call. With no endpoint configured, `auto` still uses `seeded_literature`. | Resolves B3 without a harness-level MCP dependency, keeps R26's exactly-one-call-per-candidate guarantee, and leaves the offline demo path intact. | R5, R7, R26 | owner (2026-12-01 request) |
+| AD-041 | 2026-12-01 | **The Deep Research per-call timeout is 1800 s, and the bridge kills the child on timeout.** Live measurements for the same question: **7 m 03 s** (15:24:29→15:31:32) and **19 m 03 s** (15:41:47→16:00:50) — the second call exceeded the old 900 s cap and was rejected even though the answer would have been usable. `McpTimeoutError` now marks the expiry, `Bridge.handle` calls `McpStdioProcess.restart()` (kill + fresh handshake) so a timed-out agent stops calling the model, and `_read_stdout`/`_drain_stderr` capture their `Popen`/queue so an old pump thread cannot feed the new child's queue. The signal handler also calls `server.shutdown()` from a helper thread: calling it on the serving thread deadlocked SIGTERM. | A timeout that leaves the agent running spends tokens after the client has given up, and the 900 s default provably rejected a successful 19-minute run. 1800 s covers the observed worst case while still bounding runaway spend; restart keeps the next candidate's call on a clean process. | R5, R26 | live probe 2026-12-01 |
+| AD-042 | 2026-12-01 | **The live end-to-end smoke loop is stopped by owner direction; the P4 gate run uses `--provider seeded`.** Live Deep Research was verified in pieces: two real tool calls against `127.0.0.1:8765` (7 m 03 s and 19 m 03 s, 5 citations), and `LlmResearchExtractor` (`gpt-oss-120b`) produced a valid rule (`rest_days_away le 3 days`) from the stored prose of the first call. Both live pipeline runs that were allowed to finish exited cleanly and persisted a rejected spec row — run 1 rejected at extraction because the extractor model was still GLM-5.3 (pre-AD-039), run 2 rejected at the old 900 s cap even though the server logged its answer at 19 m 03 s — but **no live run ended with an active spec**: run 3 (with the fixed extractor) was stopped by the owner at ~4 minutes. Research latency (7–19 min × 20 candidates, serialized on one bridge child) makes a live gate impractical for this deadline. | Live research is an optional enrichment, not a gate requirement: the gate checks spec count, one-call-per-candidate counting, and versioning, all of which the seeded provider exercises deterministically. Recording the limitation here keeps the gate evidence honest instead of implying a live run that did not happen. | R5, R7, R26 | owner 2026-12-01 |
+| AD-043 | 2026-12-01 | **The extractor may add citations but never delete the provider's, and a clipped URL is dropped.** `LlmResearchExtractor` previously used `draft.citations or report.citations`, so a model that re-emitted three of the researcher's five sources silently lost two (observed when smoke 1's stored answer became a spec). The merge is now a URL-keyed union (draft first, then provider extras) and both sides are filtered by `url_is_truncated` (unbalanced parentheses), the same rule `urls_as_citations` applies at capture. `scripts/replay_research.py` replays reports stored in `precondition_spec.research_report_json` through the normal extractor/gate/persistence path, so a downstream fix can be re-tested without paying for the web research again. | Citation count is gate evidence: a spec that claims support from 3 sources when the research found 5 misrepresents its basis, and a truncated URL is not resolvable. Replay exists because research is 7–19 min per candidate while extraction/persistence take seconds; without it every prompt or gate change needs a fresh live call. | R7, R26, R27 | live probe 2026-12-01 |
 
 ---
 
@@ -320,24 +397,32 @@ user_concurrent` in two of three probes; the live 503 hold is still intentionall
   labels **3,730** (1,140 upsets, 0 unavailable).
 
 ### P4 — Research + spec store
-- [ ] P4.1 `configs/preconditions/candidates.yaml` (~20 candidates with briefs + citations)
-- [ ] P4.2 `Research Worker` one call per candidate; LLM extraction with one repair attempt
-- [ ] P4.3 Provider adapter modes recorded per report
-- [ ] P4.4 Operationalizability gate (field/op/threshold/units/availability)
-- [ ] P4.5 `precondition_spec` + `spec_store` versioning; rejection reasons logged
-- [ ] P4.6 Canonical rule hash dedupe with merge log
-- [ ] P4.7 CLI `build_preconditions --stage research`
-- [ ] P4 GATE: ≥12 operational specs; exactly 1 research call/candidate; versioning intact
+- [x] P4.1 `configs/preconditions/candidates.yaml` — **20** candidates (16 operational, 4 with
+  auditable rejection reasons), each with definition/thresholds/moderators/counter-evidence/citations
+- [x] P4.2 `Research Worker` one call per candidate; JSON-only LLM extractor with one repair attempt
+  (`research/extraction.py`, AD-039)
+- [x] P4.3 Provider adapter modes recorded per report (`seeded_literature` and `mcp_deep_research`;
+  `RESEARCH_PROVIDER=auto` picks MCP only when an endpoint is configured)
+- [x] P4.4 Operationalizability gate (field available in `features_v1`, op in the DSL, numeric
+  threshold with units, required fields present) — `test_research_gate.py`, 11 tests
+- [x] P4.5 `precondition_spec` + `spec_store` versioning; rejection reasons persisted and never
+  activated
+- [x] P4.6 Canonical rule hash dedupe keeps the better-supported winner, stores the loser as a
+  duplicate rejection, and lists merges in the report
+- [x] P4.7 CLI `python -m cfb_upset.pipelines.build_preconditions --stage research`
+  (`--provider`, `--only`, `--bump`, `--worker-count`, `--extract-llm`); `make research`
+- [ ] P4 GATE: ≥12 operational specs; exactly 1 research call/candidate; versioning intact —
+  **blocked on B8**: needs the real-corpus run; 30 P4 offline tests already pass
 
 ### P5 — Labeler + screen
-- [ ] P5.1 Rule DSL registry with types/units and missing-value semantics
-- [ ] P5.2 Evaluator returning state + evidence (`field`, observed, threshold, `known_at`)
-- [ ] P5.3 `domain/labeler.py` writes `labeled_games` for every (game, active spec)
-- [ ] P5.4 Leakage guard raises `LeakageError`
-- [ ] P5.5 `domain/screen.py` shares evaluator with labeler
-- [ ] P5.6 Canonical JSON evidence + golden hash determinism test
-- [ ] P5.7 Label coverage report
-- [ ] P5 GATE: row count = games × active specs; identical hashes ×3; zero exceptions
+- [x] P5.1 Rule DSL registry with types/units and missing-value semantics (`FEATURE_V1_FIELDS` marks the 21 materialised fields; legacy P0 names stay registered)
+- [x] P5.2 Evaluator returning state + evidence (`field`, observed, threshold, `known_at`)
+- [~] P5.3 `domain/labeler.py` writes `labeled_games` for every (game, active spec) — **implemented and offline-tested; real run blocked on B8**
+- [x] P5.4 Leakage guard raises `LeakageError` (per referenced feature, strict `known_at < kickoff`)
+- [x] P5.5 `domain/screen.py` shares evaluator with labeler (and short-circuits with no specs)
+- [x] P5.6 Canonical JSON evidence + golden hash determinism test (3 runs identical; `label_id`/`labeled_at` excluded)
+- [~] P5.7 Label coverage report (`write_label_report` writes `reports/label_<ts>.md|.json`) — **code done; real report blocked on B8**
+- [ ] P5 GATE: row count = games × active specs; identical hashes ×3; zero exceptions — **blocked on B9**
 
 ### P6 — Stats, audit, promotion, Chroma
 - [ ] P6.1 RD + cluster-bootstrap CI; raw and adjusted OR; LR test
@@ -431,6 +516,10 @@ user_concurrent` in two of three probes; the live 503 hold is still intentionall
 | 7 | 2026-11-22 | P1 | **Phase 1 implemented and gated.** Added the full contract catalogue (history/research/labels/tools + monitor/scoring extensions; 34 exported schemas); `0001_init.sql` for every §4.7 table/index plus `precondition_spec.rationale`; typed repositories; content-addressed gzip/SHA-256 evidence store; CFBD/ESPN venue and team seed with checked-in fallback CSV; leakage policy as data; fixture-backed ESPN/CFBD/weather/geocode/search/fetch/Deep Research/LLM/embeddings/Chroma adapters behind a `Transport` seam; JSONL + SQLite trace sinks and run budgets; contract-rejection, leakage, trace/budget, adapter, parity, and live-skipped tests. Fixed CFBD provider matching so `ESPN_BET` matches `ESPN Bet`. | `python -m pytest` → **301 passed, 9 skipped** (live suite); `ruff check` clean; `black --check` → 83 files unchanged; `python -m cfb_upset.store.db --init` → `applied migrations: 0001`, `--verify` → all table counts + `status: OK`; `python -m cfb_upset.contracts.export` → **34 schemas**; Chroma round-trip passes with the 256-d hashing embedder in `ads_5984` | commit P1; start P2.1 |
 | 8 | 2026-11-22 | P2 | **Phase 2 implemented and gated.** Added `Data-Orchestrator` (core group-80/week enumeration, dedupe, week contexts, batching, `IngestOptions`) and `Historical-Stats Worker` (summary+odds+poll merge, `known_at`, validation, per-game quarantine); extended the ESPN adapter with historical scoreboard/group/weeks/rankings paths and postgame provenance; added `CoverageRepository`, `domain/coverage.py`, the idempotent `ingest_corpus` CLI, `scripts/verify_corpus.py`, P2 fixtures (2024 week 5), fault-isolation/resume/dedupe/leakage/timing tests, and live smoke tests. Logged AD-034–AD-036. | Live ingest `--seasons 2021 2022 2023 2024 2025 --db ./data/cfb.db --report-dir reports --resume` → **3,730 games** (732/734/750/752/762), 0 quarantined; `python scripts/verify_corpus.py` → per-season recount exact (+0.0%), dedupe PASS, 0 leaked admissible fields, 0 provenance gaps; `reports/coverage_20261122T212903Z.md/.json` (odds 99.7–100%, venue 100%, moneyline 2,557/3,730); timing test 40 games **1.233s vs 0.669s, ratio 0.54**; `store.db --verify` → `status: OK` (3,730 games / 136 teams / 167 venues); offline suite **316 passed, 11 skipped**; ruff + black clean | commit P2; start P3.1 |
 | 9 | 2026-11-22 | P3 | **Phase 3 implemented and gated; holding before P4 by owner direction.** Added `domain/features.py` (rolling form/SOS/last-3, rest/short-week/post-bye, travel/tz-delta/altitude, rank + rank-delta + look-ahead, pace, Elo/strength; strict `prior.kickoff + 4h < current.kickoff` release queue), `domain/splits.py` (season-keyed dev/val/test with disjoint/order assertions), `domain/feature_report.py` (availability + leakage report), `pipelines/build_features.py` (idempotent DB load, optional cached CFBD venue/line enrichment, parquet + labels), and `configs/features.yaml`. Extended the leakage policy, `GameFeaturesRepository`/`GameFieldsRepository`, fixed CFBD `/lines` to send `year=` (AD-038), and updated Makefile/README/requirements. Logged AD-037–AD-038. | `python -m cfb_upset.pipelines.build_features --db data/cfb.db` (first run also `--live-venues --cfbd-lines`) → **3,730 games / 212,610 feature rows / 65 columns incl. split**, leakage **PASS** (0 leaked, 0 unknown fields), market `cfbd_open=2215, espn_open=3, strength_proxy=1512`, probabilities `moneyline=2131, spread_mapped=87, unavailable=1512`, labels **3,730** (1,140 upsets, 0 unavailable), splits **2,216 / 752 / 762**; report `reports/features_20261122T213846Z.md/.json`. Offline rebuild from cached `game_fields` (`reports/features_20261122T214030Z.*`) produced **identical SHA-256** for `data/features_v1.parquet` (`ef87689d…`) and `data/labels_v1.parquet` (`27aea816…`). Suite **332 passed, 11 skipped**; ruff + black clean (99 files); `store.db --verify` → `status: OK` (212,610 feature rows / 79,737 field rows / 856 venues). | commit P3; **hold (do not start P4)** |
+| 10 | 2026-12-01 | P4 | **P4 code complete and offline-tested; gate run not yet executed.** Added the 20-candidate `configs/preconditions/candidates.yaml`, `research/{catalog,extraction,gate,mcp_provider,report}.py`, `agents/research_{worker,orchestrator}.py`, `pipelines/build_preconditions.py`, `scripts/deep_research_bridge.py` (stdio MCP → HTTP `POST /mcp`), six test modules, `RESEARCH_PROVIDER`/`DEEP_RESEARCH_*`/`VT_ARC_EXTRACTOR_MODEL` settings, `make bridge`/`make research`, and README/env docs. Logged AD-039 (extractor `gpt-oss-120b`) and AD-040 (bridge + prose extraction). | `pytest -q` → **362 passed, 11 skipped** (373 collected), of which **30** are new P4 tests (`agents_research` 7, `build_preconditions` 2, `mcp_bridge` 1, `research_catalog` 4, `research_gate` 11, `research_mcp` 5); `ruff check .` → all passed; `black --check .` → 116 files unchanged; `store.db --verify` → `status: OK` with `precondition_spec=0`, `spec_store=0`; bridge listening on `127.0.0.1:8765`, Ollama on `11434`. No `reports/research_*` file yet. | **run the P4 gate (B8)** with `--provider seeded` or live `mcp`, then `--bump --only`, record evidence, commit P4 |
+| 11 | 2026-12-01 | P4 | **Live Deep Research probe: verified in pieces, smoke loop stopped by owner.** Two real `deep_research` calls through the bridge for the same question returned usable prose (5 citations): **7 m 03 s** and **19 m 03 s**; the second finished 4 min after the old 900 s cap, so AD-041 raised the timeout to 1800 s and made the bridge kill + restart the child on expiry (plus fixed a SIGTERM deadlock where `server.shutdown()` ran on the serving thread). `LlmResearchExtractor` with `gpt-oss-120b` turned the stored prose into `rest_days_away le 3 days` with 5 citations (AD-039). Runs 1 and 2 both exited cleanly and persisted a rejected spec row (extraction failure / 900 s timeout rejection) but neither produced an active spec; run 3 with the fixed extractor was stopped by the owner, so the gate run will use `--provider seeded` (AD-042). | `pytest -q` → **364 passed, 11 skipped** (375 collected), incl. 2 new bridge tests (timeout kills the child and the next call uses a fresh process; direct calls report timeouts without restarting); `ruff check .` + `black --check .` clean; bridge `/healthz` 200 and `tools/list` → `deep_research`; live smoke 1 rejection `LLM answer is not valid JSON` (GLM-5.3, pre-AD-039); live smoke 2 rejection `MCP tools/call timed out after 900s` at 20:56:47Z while the server logged the answer at 16:00:50 local; live smoke 3 stopped at ~4 min; processes 3973397/3973402/3973495 terminated, no research processes remain. `data/cfb.db` still 0 spec rows. | run the P4 gate with `--provider seeded` (B8), record evidence, commit P4 |
+| 12 | 2026-12-01 | P4 | **Smoke 1 finished from its stored answer: first live-sourced active spec.** Added `scripts/replay_research.py` (feeds `ResearchReport` rows from `precondition_spec.research_report_json` back through the normal extractor/gate/persistence path; provider mode `replay_stored_report`), made `build_preconditions` accept an injected provider, moved the "prose needs extraction" rule onto the provider (`needs_extraction`) instead of an `isinstance` check, and fixed a citation-fidelity bug: the extractor could delete the researcher's sources (AD-043). Replayed smoke 1's 20:32Z answer into a fresh P3 copy. | `cp data/cfb.db /tmp/opencode/p4_smoke1_finish.db && python scripts/replay_research.py --from-db /tmp/opencode/p4_smoke.db --db /tmp/opencode/p4_smoke1_finish.db --only away_short_rest --report-dir /tmp/opencode/p4_smoke1_finish_reports` → **candidates 1 · active 1 · rejected 0 · duplicates 0**, `research calls: 1 (1 per candidate)`, `stored specs: 1 active`; `precondition_spec` `spec-away-short-rest` v1 rule `short_week_away is_true` (`missing_policy=false`), 5 citations (sagepub, metu, cell.com, sloanreview, ssrn), `spec_store` `{spec_id: spec-away-short-rest, version: 1, is_active: 1}`, `rejection_reason` NULL; report `/tmp/opencode/p4_smoke1_finish_reports/research_20261201T212211Z.md`; rule matches 1,170/3,730 games (31.4%, 349 unknown); P4 tests `32 passed`; `ruff`/`black` clean on the P4 paths (the tree also contains in-progress P5 files whose 2 labeler tests fail — not this change set). | run the full 20-candidate gate with `--provider seeded` (B8) |
+| 13 | 2026-12-01 | P5 | **P5 implemented as far as the empty spec store allows; stopped before the real run by owner direction.** Added `FEATURE_V1_FIELDS`/`feature_fields` (21 materialised fields; legacy P0 names retained), `domain/labeler.py` (labeler, per-spec coverage, content hash, report writer), `GameFeaturesRepository.matrix`, `LabelsRepository.save_many`, the `screen_slate` no-spec short-circuit, `--stage label` (+`--seasons`, `--chunk-size`, `--labeler-version`) and `make labels`. Added `tests/unit/test_rules_matrix.py` (field boundary + all 11 operators) and `tests/unit/test_labeler_determinism.py` (state mapping, leakage, rows=games×specs, 3-run hash, screen agreement, CLI, no-spec/feature guards). | `pytest -q` → **407 passed, 11 skipped** (418 collected), incl. **43** new P5 tests; `ruff check .` all passed; `black --check .` → 120 files unchanged; real-DB `--stage label --db data/cfb.db` → `no active precondition specs; run \`--stage research\` first`, exit 1 (expected). No `reports/label_*` file; `labeled_games=0`. | run the P4 gate (B8), then `make labels` + 2 repeats for the ×3-hash P5 gate (B9) |
 
 **Template**
 ```

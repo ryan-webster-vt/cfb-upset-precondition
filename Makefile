@@ -1,7 +1,7 @@
 PYTHON ?= python
 STREAMLIT ?= streamlit
 
-.PHONY: help setup doctor test test-cov lint format check schemas probe app ingest verify-corpus features clean
+.PHONY: help setup doctor test test-cov lint format check schemas probe app ingest verify-corpus features bridge research labels clean
 
 help:
 	@echo "Targets:"
@@ -18,6 +18,9 @@ help:
 	@echo "  ingest     build the 2021-2025 FBS-vs-FBS corpus (resume-safe)"
 	@echo "  verify-corpus  check dedupe, leakage, and +/-5% per-season counts"
 	@echo "  features   build leakage-safe features, splits, and labels (P3)"
+	@echo "  bridge     expose the local Deep Research MCP server over HTTP"
+	@echo "  research   research catalog candidates into versioned specs (P4)"
+	@echo "  labels     label the corpus for every active spec (P5)"
 	@echo "  clean      remove local caches"
 	@echo ""
 	@echo "Use the canonical env first: conda activate ads_5984"
@@ -61,6 +64,15 @@ verify-corpus:
 
 features:
 	$(PYTHON) -m cfb_upset.pipelines.build_features --db data/cfb.db --seasons 2021 2022 2023 2024 2025
+
+bridge:
+	$(PYTHON) scripts/deep_research_bridge.py
+
+research:
+	$(PYTHON) -m cfb_upset.pipelines.build_preconditions --stage research --db data/cfb.db
+
+labels:
+	$(PYTHON) -m cfb_upset.pipelines.build_preconditions --stage label --db data/cfb.db
 
 clean:
 	rm -rf .pytest_cache .ruff_cache .mypy_cache htmlcov .coverage

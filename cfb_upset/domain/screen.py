@@ -68,9 +68,13 @@ def screen_slate(
 ) -> list[ScreenMatch]:
     """Screen a whole slate in deterministic kickoff order."""
 
+    spec_list = list(specs)
+    if not spec_list:
+        # Short-circuit: no active spec means no game can match, so the slate
+        # is never sorted or evaluated and callers get a stable empty list.
+        return []
     ordered_games = sorted(games, key=lambda game: (game.kickoff_utc, game.game_id))
     known_at_by_game = known_at_by_game or {}
-    spec_list = list(specs)
     return [
         screen_game(
             game,

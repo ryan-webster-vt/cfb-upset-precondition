@@ -7,10 +7,12 @@
 + weather provenance · 1.3 captured `systemone` contract, measured embedding widths, Ollama 8B as
 primary embedder (AD-023/AD-024/AD-025 in `PROGRESS.md`).
 **Target events:** feature freeze **Tue 2026-12-01**, Agentic AI Showcase **Thu 2026-12-03 17:00–19:00**, Canvas submission at showcase start.
+**Implementation status (2026-12-01):** P0–P3 are implemented and gated; P4 is implemented and
+offline-tested but its real-corpus gate run is still pending (B8). This document stays the plan of
+record; [`PROGRESS.md`](PROGRESS.md) is the live state and wins on any conflict.
 
-> **Plan-mode note.** This document was produced in OpenCode Plan mode, which restricts writes to
-> `/home/ryanw07/.opencode/plan`. When the plan is approved, copy `IMPLEMENTATION_PLAN.md` and
-> `PROGRESS.md` to the repository root unchanged. No application code has been written.
+> **Note.** This plan was originally written in OpenCode Plan mode. It now lives at the repo root
+> with `PROGRESS.md`; application code exists for P0–P4 as recorded in `PROGRESS.md`.
 
 ---
 
