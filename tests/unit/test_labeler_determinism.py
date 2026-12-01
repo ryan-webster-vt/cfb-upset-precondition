@@ -144,6 +144,59 @@ def test_label_game_maps_state_to_label(
     assert row.labeled_at == BASE
 
 
+@pytest.mark.parametrize(
+    ("value", "expected_label"),
+    [(4.875, 1), (5.020833333333333, 0), (None, None)],
+)
+def test_fractional_rest_days_are_evaluated(
+    value: float | None,
+    expected_label: int | None,
+) -> None:
+    game = make_game("g1")
+    spec = make_spec("spec-rest")
+    features = (
+        {}
+        if value is None
+        else {
+            "rest_days_away": feature(
+                "g1", "rest_days_away", value, known_at=BASE - timedelta(days=1)
+            )
+        }
+    )
+
+    row = label_game(game, [spec], features, clock=FrozenClock(BASE))[0]
+
+    assert row.label == expected_label
+    assert row.evaluable is (value is not None)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected_label", "evaluable"),
+    [(0.0, 0, True), (1.0, 1, True), (None, None, False)],
+)
+def test_float_encoded_boolean_features_are_evaluated(
+    value: float | None,
+    expected_label: int | None,
+    evaluable: bool,
+) -> None:
+    game = make_game("g1")
+    spec = make_spec("spec-week", field="short_week_away", op=RuleOp.EQ, value=1)
+    features = (
+        {}
+        if value is None
+        else {
+            "short_week_away": feature(
+                "g1", "short_week_away", value, known_at=BASE - timedelta(days=1)
+            )
+        }
+    )
+
+    row = label_game(game, [spec], features, clock=FrozenClock(BASE))[0]
+
+    assert row.label == expected_label
+    assert row.evaluable is evaluable
+
+
 def test_label_game_labels_every_spec() -> None:
     game = make_game("g1")
     specs = [
@@ -221,6 +274,21 @@ def test_screen_and_labeler_agree(value: float | None) -> None:
 
 
 # --- run-level determinism -------------------------------------------------
+
+
+def test_run_labeler_evaluates_real_encoded_boolean_features(tmp_path: Path) -> None:
+    repositories = make_repos(tmp_path)
+    for game_id, value in [("g1", 0.0), ("g2", 1.0)]:
+        repositories.games.upsert(make_game(game_id, BASE + timedelta(hours=hour(game_id))))
+        repositories.game_features.record(
+            feature(game_id, "short_week_away", value, known_at=BASE - timedelta(days=1))
+        )
+    activate(repositories, make_spec("spec-week", field="short_week_away", op=RuleOp.EQ, value=1))
+
+    result = run_labeler(repositories, clock=FrozenClock(BASE))
+
+    assert result.totals == {"rows": 2, "evaluable": 2, "unknown": 0, "positives": 1}
+    assert repositories.labels.count() == 2
 
 
 def test_run_labeler_writes_one_row_per_game_and_spec(tmp_path: Path) -> None:

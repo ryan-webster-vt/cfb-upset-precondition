@@ -44,8 +44,18 @@ def _field(name: str, kind: str, units: str | None, description: str) -> FieldSp
 FIELD_REGISTRY: dict[str, FieldSpec] = {
     item.name: item
     for item in (
-        _field("rest_days_home", "integer", "days", "Days since the home team's previous game"),
-        _field("rest_days_away", "integer", "days", "Days since the away team's previous game"),
+        _field(
+            "rest_days_home",
+            "number",
+            "days",
+            "Fractional days since the home team's previous game",
+        ),
+        _field(
+            "rest_days_away",
+            "number",
+            "days",
+            "Fractional days since the away team's previous game",
+        ),
         _field(
             "travel_km_away", "number", "km", "Great-circle distance travelled by the away team"
         ),
@@ -190,7 +200,9 @@ def coerce_observed(field_name: str, value: Any) -> Any:
                 return True
             if lowered in {"false", "no", "0"}:
                 return False
-        if isinstance(value, int) and value in (0, 1):
+        if isinstance(value, (int, float)) and value in (0, 1):
+            # SQLite stores boolean features as REAL, so 0.0/1.0 is the same
+            # flag as False/True. Other numeric values stay ambiguous.
             return bool(value)
         raise ContractError(f"field {field_name!r} expects a boolean, got {value!r}")
 
@@ -211,8 +223,23 @@ def _as_number(value: Any, *, label: str) -> float:
     return number
 
 
+def _is_numeric_flag(value: Any) -> bool:
+    """True for the 0/1 encodings used for boolean features in SQLite/parquet."""
+
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value in (0, 1)
+    )
+
+
 def _values_equal(left: Any, right: Any) -> bool:
     if isinstance(left, bool) or isinstance(right, bool):
+        # A flag may be compared to a bool or to the 0/1 storage encoding.
+        # Anything else keeps strict identity so truthiness never leaks in.
+        left = bool(left) if _is_numeric_flag(left) else left
+        right = bool(right) if _is_numeric_flag(right) else right
         return left is right
     if isinstance(left, (int, float)) and isinstance(right, (int, float)):
         return float(left) == float(right)

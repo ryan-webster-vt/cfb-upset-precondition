@@ -46,8 +46,9 @@ def make_rule(
 
 def test_registry_has_typed_fields_and_units() -> None:
     spec = require_field("rest_days_away")
-    assert spec.kind == "integer"
+    assert spec.kind == "number"  # P3 stores rest as fractional days
     assert spec.units == "days"
+    assert FIELD_REGISTRY["look_ahead_rank_home"].kind == "integer"
     assert FIELD_REGISTRY["travel_km_away"].kind == "number"
     assert FIELD_REGISTRY["is_night_game"].kind == "boolean"
 
@@ -70,28 +71,50 @@ def test_coerce_number(raw: object, expected: float | None) -> None:
     assert coerce_observed("travel_km_away", raw) == expected
 
 
+def test_coerce_fractional_rest_days() -> None:
+    # P3 computes rest as (kickoff - previous kickoff) / 86400, so a normal
+    # weekly game can be 6.9792 days and a short week 5.0208 days.
+    assert coerce_observed("rest_days_away", 6.9792) == 6.9792
+    assert coerce_observed("rest_days_away", "5.0208") == 5.0208
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [(4, 4), (4.0, 4), ("7", 7), (None, None), (math.nan, None)],
 )
 def test_coerce_integer(raw: object, expected: int | None) -> None:
-    assert coerce_observed("rest_days_away", raw) == expected
+    assert coerce_observed("look_ahead_rank_home", raw) == expected
 
 
 @pytest.mark.parametrize("raw", [4.5, "4.5", "many", True])
 def test_coerce_integer_rejects_non_integers(raw: object) -> None:
     with pytest.raises(ContractError):
-        coerce_observed("rest_days_away", raw)
+        coerce_observed("look_ahead_rank_home", raw)
 
 
-@pytest.mark.parametrize("raw", [True, False, "true", "YES", "1", 1, 0, "no", "false", "0"])
-def test_coerce_boolean_accepts_common_forms(raw: object) -> None:
-    assert coerce_observed("is_night_game", raw) is (
-        str(raw).strip().lower() in {"1", "true", "yes"}
-    )
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (True, True),
+        (False, False),
+        ("true", True),
+        ("YES", True),
+        ("1", True),
+        ("no", False),
+        ("false", False),
+        ("0", False),
+        (1, True),
+        (0, False),
+        # SQLite REAL encoding of a boolean feature.
+        (1.0, True),
+        (0.0, False),
+    ],
+)
+def test_coerce_boolean_accepts_common_forms(raw: object, expected: bool) -> None:
+    assert coerce_observed("is_night_game", raw) is expected
 
 
-@pytest.mark.parametrize("raw", [2, "maybe", 1.0, object()])
+@pytest.mark.parametrize("raw", [2, 2.0, 0.5, "maybe", object()])
 def test_coerce_boolean_rejects_ambiguous_values(raw: object) -> None:
     with pytest.raises(ContractError):
         coerce_observed("is_night_game", raw)
@@ -162,6 +185,23 @@ def test_bool_eq_is_identity_not_truthiness() -> None:
     assert evaluate_rule(rule, {"is_night_game": True}).state is ScreenState.TRUE
     assert evaluate_rule(rule, {"is_night_game": False}).state is ScreenState.FALSE
     assert evaluate_rule(rule, {"is_night_game": 1}).state is ScreenState.TRUE
+
+
+def test_bool_eq_accepts_the_numeric_flag_threshold() -> None:
+    # Seeded specs encode flags as ``eq 1``/``eq 0``; SQLite stores them as
+    # REAL, so both the threshold and the observation need flag coercion.
+    one = make_rule("post_bye_home", RuleOp.EQ, value=1)
+    assert evaluate_rule(one, {"post_bye_home": True}).state is ScreenState.TRUE
+    assert evaluate_rule(one, {"post_bye_home": 1.0}).state is ScreenState.TRUE
+    assert evaluate_rule(one, {"post_bye_home": False}).state is ScreenState.FALSE
+    assert evaluate_rule(one, {"post_bye_home": 0.0}).state is ScreenState.FALSE
+
+    zero = make_rule("post_bye_home", RuleOp.EQ, value=0)
+    assert evaluate_rule(zero, {"post_bye_home": False}).state is ScreenState.TRUE
+    assert evaluate_rule(zero, {"post_bye_home": 0.0}).state is ScreenState.TRUE
+
+    # A non-flag number is still not a boolean observation.
+    assert evaluate_rule(one, {"post_bye_home": 2.0}).state is ScreenState.UNKNOWN
 
 
 def test_string_eq(monkeypatch: pytest.MonkeyPatch) -> None:
