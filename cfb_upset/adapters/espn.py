@@ -21,6 +21,7 @@ from cfb_upset.contracts import (
     MarketProbSource,
     OddsInfo,
     Provenance,
+    SlateGame,
     TeamInfo,
     VenueInfo,
 )
@@ -108,6 +109,116 @@ class EspnAdapter:
         response = await self._transport_or_default().get("/scoreboard", params=params)
         response.raise_for_status()
         return self.parse_scoreboard(response.json(), fetched_at=self.clock.now())
+
+    async def fetch_slate(
+        self,
+        *,
+        on: date | None = None,
+        fbs_team_ids: set[str] | None = None,
+        limit: int = 100,
+    ) -> list[SlateGame]:
+        """Fetch one day's scoreboard as view-ready ``SlateGame`` records.
+
+        ``groups=80`` asks ESPN for the FBS subdivision; ``fbs_team_ids`` is an
+        additional hard filter for callers that have the P2 team table loaded.
+        """
+
+        params: dict[str, Any] = {"limit": limit, "groups": FBS_GROUP_ID}
+        if on is not None:
+            params["dates"] = on.strftime("%Y%m%d")
+        response = await self._transport_or_default().get("/scoreboard", params=params)
+        response.raise_for_status()
+        return self.parse_slate(
+            response.json(),
+            slate_date=on,
+            fetched_at=self.clock.now(),
+            fbs_team_ids=fbs_team_ids,
+        )
+
+    def parse_slate(
+        self,
+        payload: dict[str, Any],
+        *,
+        slate_date: date | None = None,
+        fetched_at: datetime | None = None,
+        fbs_team_ids: set[str] | None = None,
+    ) -> list[SlateGame]:
+        """Parse a scoreboard payload without any transport or weather calls."""
+
+        stamp = fetched_at or self.clock.now()
+        games: list[SlateGame] = []
+        for event in payload.get("events", []):
+            competition = _first(event.get("competitions"))
+            if competition is None:
+                continue
+            game = self._slate_game(event, competition, stamp, slate_date)
+            if game is None:
+                continue
+            if fbs_team_ids is not None and (
+                game.home.team_id not in fbs_team_ids or game.away.team_id not in fbs_team_ids
+            ):
+                continue
+            games.append(game)
+        return games
+
+    def _slate_game(
+        self,
+        event: dict[str, Any],
+        competition: dict[str, Any],
+        fetched_at: datetime,
+        slate_date: date | None,
+    ) -> SlateGame | None:
+        kickoff = _parse_datetime(competition.get("date") or event.get("date"))
+        if kickoff is None:
+            return None
+        competitors = competition.get("competitors", [])
+        home = next((item for item in competitors if item.get("homeAway") == "home"), None)
+        away = next((item for item in competitors if item.get("homeAway") == "away"), None)
+        if home is None or away is None:
+            return None
+        home_team = _team_info(home)
+        away_team = _team_info(away)
+        if home_team is None or away_team is None:
+            return None
+
+        game_id = str(event.get("id") or competition.get("id") or "")
+        if not game_id:
+            return None
+        source_url = f"{self.base_url}/scoreboard"
+        odds = self.parse_odds(
+            competition.get("odds") or [],
+            home_team_id=home_team.team_id,
+            away_team_id=away_team.team_id,
+            kickoff=kickoff,
+            fetched_at=fetched_at,
+        )
+        provenance = {
+            field: Provenance(
+                source="espn" if odds is not None or field != "odds" else "unavailable",
+                source_url=source_url,
+                fetched_at=fetched_at,
+                known_at=derive_known_at(field, kickoff),
+            )
+            for field in ("kickoff_utc", "home", "away", "venue", "odds", "broadcast")
+        }
+        if odds is None:
+            provenance["odds"] = provenance["odds"].model_copy(update={"source": "unavailable"})
+
+        return SlateGame(
+            game_id=game_id,
+            slate_date=slate_date or kickoff.date(),
+            kickoff_utc=kickoff,
+            home=home_team,
+            away=away_team,
+            venue=_venue_info(competition.get("venue")),
+            neutral_site=bool(competition.get("neutralSite")),
+            conference_game=bool(competition.get("conferenceCompetition")),
+            status=_status(competition.get("status") or event.get("status")),
+            odds=odds,
+            weather=None,
+            broadcast=_broadcast(competition.get("broadcasts")),
+            provenance=provenance,
+        )
 
     async def fetch_summary(self, game_id: str) -> HistoricalGameRecord:
         response = await self._transport_or_default().get("/summary", params={"event": game_id})
@@ -645,6 +756,21 @@ def _american(block: Any) -> float | None:
     if line is not None:
         return _optional_float(line)
     return None
+
+
+def _broadcast(raw: Any) -> str | None:
+    """Flatten ESPN's broadcast list into one display string."""
+
+    names: list[str] = []
+    if isinstance(raw, list):
+        for entry in raw:
+            if not isinstance(entry, dict):
+                continue
+            for name in entry.get("names") or []:
+                text = str(name).strip()
+                if text and text not in names:
+                    names.append(text)
+    return ", ".join(names) or None
 
 
 def _team_info(competitor: dict[str, Any]) -> TeamInfo | None:

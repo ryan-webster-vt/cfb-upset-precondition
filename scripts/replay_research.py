@@ -41,18 +41,20 @@ class StoredReportProvider:
     mode = "replay_stored_report"
     needs_extraction = True
 
-    def __init__(self, source_db: str) -> None:
+    def __init__(self, source_db: str, *, provider: str | None = "mcp_deep_research") -> None:
         repositories = Repositories(Database(source_db))
         self.reports: dict[str, ResearchReport] = {}
         for row in repositories.specs.list_all():
             report = repositories.specs.research_report(row.spec_id, row.version)
             if report is None:
                 continue
+            if provider is not None and report.provider != provider:
+                continue  # a seeded fixture must never masquerade as live research
             current = self.reports.get(report.candidate_key)
             if current is None or report.created_at >= current.created_at:
                 self.reports[report.candidate_key] = report
         if not self.reports:
-            raise SystemExit(f"no stored research reports found in {source_db}")
+            raise SystemExit(f"no stored {provider or ''} research reports found in {source_db}")
 
     async def research(self, brief: ResearchBrief) -> ResearchReport:
         report = self.reports.get(brief.candidate_key)
@@ -71,8 +73,18 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="database holding previously stored research reports",
     )
+    parser.add_argument(
+        "--from-provider",
+        default="mcp_deep_research",
+        help=(
+            "only replay reports from this provider mode (default: mcp_deep_research); "
+            "pass 'any' to include seeded fixtures"
+        ),
+    )
     args = parser.parse_args(argv)
-    provider = StoredReportProvider(args.from_db)
+    provider = StoredReportProvider(
+        args.from_db, provider=None if args.from_provider == "any" else args.from_provider
+    )
     print(f"replaying {len(provider.reports)} stored report(s) from {args.from_db}")
     return build_preconditions(args, provider=provider)
 

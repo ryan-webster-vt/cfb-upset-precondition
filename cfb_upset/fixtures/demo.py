@@ -9,13 +9,16 @@ is a public URL.
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
+from urllib.parse import urlparse
 
 from cfb_upset.contracts import (
     Citation,
     FavoriteSource,
+    FetchedPage,
     GameStatus,
     MarketProbSource,
     MissingPolicy,
+    MonitorTask,
     OddsInfo,
     PreconditionSpec,
     PreconditionStatus,
@@ -26,6 +29,7 @@ from cfb_upset.contracts import (
     VenueInfo,
     WeatherInfo,
 )
+from cfb_upset.ids import sha256_hex
 
 UTC = UTC
 
@@ -315,6 +319,48 @@ def demo_games() -> list[SlateGame]:
             broadcast="CBS",
         ),
     ]
+
+
+_DEMO_PREDICATES = {
+    "rest_days_away": "short rest",
+    "travel_km_away": "long road trip travel",
+    "lookahead_next_rank": "look ahead",
+}
+
+
+def demo_evidence(task: MonitorTask) -> list[FetchedPage]:
+    """Synthetic but snapshotted evidence for the offline monitor demo.
+
+    The pages carry stable ``evidence_id`` values and a citation URL, so a
+    confirmed offline run satisfies the same evidence contract as a live one.
+    """
+
+    specs = {(spec.spec_id, spec.version): spec for spec in demo_specs()}
+    pages: list[FetchedPage] = []
+    for matched in task.matched_specs:
+        spec = specs.get((matched.spec_id, matched.version))
+        if spec is None or not spec.citations:
+            continue
+        citation = spec.citations[0]
+        predicate = _DEMO_PREDICATES.get(matched.evidence.field, spec.title)
+        text = (
+            f"{spec.title}. This preview notes {predicate} for "
+            f"{task.game.away.school} at {task.game.home.school}. {spec.rationale}"
+        )
+        pages.append(
+            FetchedPage(
+                url=citation.url,
+                domain=urlparse(citation.url).hostname or "example.com",
+                title=citation.title,
+                text=text,
+                status_code=200,
+                fetched_at=datetime(2026, 11, 27, 12, 0, tzinfo=UTC),
+                published_at=citation.published_at,
+                content_hash=sha256_hex(text),
+                evidence_id=f"fixture-{spec.spec_id}-v{spec.version}",
+            )
+        )
+    return pages
 
 
 def demo_contexts() -> dict[str, dict[str, object]]:

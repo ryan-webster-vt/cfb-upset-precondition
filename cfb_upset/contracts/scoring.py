@@ -86,6 +86,9 @@ class ScoreRequest(StrictModel):
     request_id: str = Field(min_length=1)
     game: SlateGame
     matched_specs: list[MatchedSpec] = Field(default_factory=list)
+    #: The market's pre-kickoff probability that the *home* team wins. Note
+    #: that ``OddsInfo.market_prob`` is the favourite's probability, so callers
+    #: must flip it when the favourite is the away team.
     market_prob: float | None = Field(default=None, ge=0.0, le=1.0)
     evidence_ids: list[str] = Field(default_factory=list)
     context: dict[str, Any] = Field(default_factory=dict)

@@ -81,6 +81,9 @@ class LlmResearchExtractor:
             "Return ONLY a JSON object matching the requested schema. Do not explain "
             "your reasoning. Use only the allowed field names. A numeric operator "
             "(gt, ge, lt, le, between) needs a finite numeric threshold and units. "
+            "Every citation title must name the league it covers (CFB, NFL, or other). "
+            "Put any reported numeric effect on upset probability in reported_effect_sizes "
+            "as a signed risk_diff, and prefer the threshold measured in college football. "
             "If the material cannot be encoded as one rule over an allowed field, "
             "set proposed_rule to null and give a specific rejection_reason."
         )

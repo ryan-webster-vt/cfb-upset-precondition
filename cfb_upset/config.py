@@ -50,6 +50,7 @@ class Settings(BaseSettings):
 
     # --- Scorer / decision model ---
     scorer_backend: str = "auto"
+    scorer_model_path: str = "./data/models/scorer_v1.json"
     systemone_max_concurrency: int = 4
     systemone_max_input_tokens: int = 8192
     systemone_max_request_bytes: int = 8_388_608
@@ -141,7 +142,7 @@ class Settings(BaseSettings):
     @field_validator("scorer_backend")
     @classmethod
     def _validate_scorer_backend(cls, value: str) -> str:
-        allowed = {"auto", "d3_mini", "calibrated_rules"}
+        allowed = {"auto", "d3_mini", "calibrated_rules", "rule_count"}
         if value not in allowed:
             raise ValueError(f"SCORER_BACKEND must be one of {sorted(allowed)}")
         return value

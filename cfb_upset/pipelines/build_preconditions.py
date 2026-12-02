@@ -68,7 +68,9 @@ from cfb_upset.research.catalog import (
     CandidateCatalog,
     CatalogResearchProvider,
 )
+from cfb_upset.research.evidence import CorpusEvidence, HttpLinkChecker
 from cfb_upset.research.extraction import Extractor, LlmResearchExtractor, PassThroughExtractor
+from cfb_upset.research.gate import OperationalizabilityGate
 from cfb_upset.research.mcp_provider import McpProseResearchProvider
 from cfb_upset.research.report import write_research_report
 from cfb_upset.store.db import Database
@@ -107,6 +109,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--bump",
         action="store_true",
         help="write the next spec version instead of upserting the latest",
+    )
+    parser.add_argument(
+        "--keep-active-on-reject",
+        action="store_true",
+        help=(
+            "with --bump, keep the previous version active when a candidate is "
+            "rejected, so exploratory live research cannot demote a baseline"
+        ),
     )
     parser.add_argument(
         "--catalog",
@@ -158,6 +168,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--extract-llm",
         action="store_true",
         help="normalise provider prose through the JSON-only LLM extractor",
+    )
+    parser.add_argument(
+        "--no-evidence-checks",
+        action="store_true",
+        help=(
+            "skip the citation/coverage/direction checks (they need the corpus and the "
+            "network; seeded and offline runs default to off automatically)"
+        ),
     )
     return parser
 
@@ -641,10 +659,23 @@ def build_preconditions(
         clock=clock,
         worker_count=args.worker_count,
     )
+    gate = None
+    if getattr(provider, "needs_extraction", False) and not args.no_evidence_checks:
+        # Prose research is only checked against the corpus when it can actually
+        # produce a rule; seeded/offline runs stay deterministic and network-free.
+        gate = OperationalizabilityGate(
+            available,
+            evidence=CorpusEvidence(
+                repositories,
+                feature_version=args.feature_version,
+                link_checker=HttpLinkChecker(),
+            ),
+        )
     orchestrator = ResearchOrchestrator(
         context,
         provider,
         catalog,
+        gate=gate,
         extractor=extractor,
         worker_count=args.worker_count,
     )
@@ -656,6 +687,7 @@ def build_preconditions(
                 only=args.only,
                 bump=args.bump,
                 feature_version=args.feature_version,
+                keep_active_on_reject=args.keep_active_on_reject,
             ),
         )
     )

@@ -1,0 +1,10 @@
+# P8.5 backtest configuration.
+#
+# Population policy: every FBS-vs-FBS game with a known favourite and result.
+# `non_candidates: base_rate` follows §8.3 -- games that trip no precondition get
+# the training base rate from the full system instead of being scored normally.
+bins: 10
+bootstrap_resamples: 2000
+seed: 0
+precision_k: [5, 10]
+non_candidates: base_rate

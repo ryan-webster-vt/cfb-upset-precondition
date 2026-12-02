@@ -74,6 +74,12 @@ research:
 labels:
 	$(PYTHON) -m cfb_upset.pipelines.build_preconditions --stage label --db data/cfb.db
 
+monitor:
+	$(PYTHON) -m cfb_upset.pipelines.run_monitor --db data/cfb.db
+
+monitor-offline:
+	$(PYTHON) -m cfb_upset.pipelines.run_monitor --offline
+
 clean:
 	rm -rf .pytest_cache .ruff_cache .mypy_cache htmlcov .coverage
 	find . -type d -name __pycache__ -prune -exec rm -rf {} +

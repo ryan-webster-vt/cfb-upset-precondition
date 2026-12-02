@@ -120,6 +120,12 @@ class McpProseResearchProvider:
         """Give the agent the brief plus the output contract it must satisfy."""
 
         lines = [
+            "Scope: answer only for American football. Prefer NCAA Division I FBS "
+            "college-football studies, or analyses of college-football data for 2021-2025. "
+            "NFL studies may support the mechanism, but state the league of every source "
+            "and give the threshold as measured in college football. Never cite NBA, WNBA, "
+            "soccer or other sports; if no American-football evidence exists, say so "
+            "explicitly instead of substituting another sport.",
             brief.query,
             f"Context: {brief.definition}",
         ]
@@ -130,7 +136,8 @@ class McpProseResearchProvider:
         if brief.counter_evidence:
             lines.append("Counter-evidence to address: " + "; ".join(brief.counter_evidence))
         lines.append(
-            "Report the evidence with numeric effect sizes and source URLs. State whether "
+            "Report the evidence with numeric effect sizes and source URLs. For every "
+            "source, name its league (CFB, NFL, or other). State whether "
             "the effect holds after controlling for team strength and home advantage, and "
             "give one concrete threshold that could be tested on historical games."
         )

@@ -841,6 +841,16 @@ class SpecsRepository:
             ).fetchone()
         return int(row[0]) if row and row[0] is not None else 0
 
+    def active_version(self, spec_id: str) -> int | None:
+        """Return the version currently active for a spec, if any."""
+
+        with self.database.session() as connection:
+            row = connection.execute(
+                "SELECT version FROM spec_store WHERE spec_id = ? AND is_active = 1",
+                (spec_id,),
+            ).fetchone()
+        return int(row[0]) if row else None
+
     def activate_only(
         self,
         spec_id: str,

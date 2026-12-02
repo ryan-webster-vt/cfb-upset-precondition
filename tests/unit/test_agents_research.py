@@ -121,6 +121,27 @@ class FailingProvider:
         raise PermanentProviderError("provider unavailable", provider=self.mode)
 
 
+class RejectingProvider:
+    """Return a valid report that the gate rejects (no rule)."""
+
+    mode = "rejecting_provider"
+
+    def __init__(self, clock: Clock) -> None:
+        self.clock = clock
+
+    async def research(self, brief: ResearchBrief) -> ResearchReport:
+        return ResearchReport(
+            report_id=f"reject-{brief.candidate_key}",
+            candidate_key=brief.candidate_key,
+            provider=self.mode,
+            title=brief.title,
+            summary="No encodable rule was found.",
+            proposed_rule=None,
+            rejection_reason="no operationalizable rule was found",
+            created_at=self.clock.now(),
+        )
+
+
 async def test_four_candidates_end_to_end_with_exactly_one_call_each(tmp_path: Path) -> None:
     catalog = _catalog(
         _candidate("away_short_rest", "rest_days_away"),
@@ -258,6 +279,55 @@ async def test_provider_failure_is_persisted_as_a_rejection(tmp_path: Path) -> N
     assert rows[0].rejection_reason is not None
     assert "provider unavailable" in rows[0].rejection_reason
     assert repositories.specs.list(active_only=True) == []
+
+
+async def test_provider_failure_keeps_the_previous_version_active(tmp_path: Path) -> None:
+    catalog = _catalog(_candidate("away_short_rest", "rest_days_away"))
+    context, repositories = _make_context(tmp_path, feature_names=["rest_days_away"])
+    spec_id = "spec-away-short-rest"
+
+    first = await ResearchOrchestrator(
+        context, CountingProvider(catalog, context.clock), catalog, worker_count=1
+    ).run()
+    assert first.active_specs
+    assert repositories.specs.is_active(spec_id, 1) is True
+
+    failed = await ResearchOrchestrator(context, FailingProvider(), catalog, worker_count=1).run(
+        ResearchOptions(bump=True)
+    )
+
+    # The failure is recorded for audit, but a failed call is not a finding:
+    # the last good version must stay active.
+    assert failed.counts["rejected"] == 1
+    assert repositories.specs.latest_version(spec_id) == 2
+    failed_row = next(row for row in repositories.specs.list_all() if row.version == 2)
+    assert failed_row.rejection_reason is not None
+    assert repositories.specs.is_active(spec_id, 1) is True
+    assert repositories.specs.is_active(spec_id, 2) is False
+
+
+async def test_keep_active_on_reject_preserves_the_baseline(tmp_path: Path) -> None:
+    catalog = _catalog(_candidate("away_short_rest", "rest_days_away"))
+    context, repositories = _make_context(tmp_path, feature_names=["rest_days_away"])
+    spec_id = "spec-away-short-rest"
+
+    first = await ResearchOrchestrator(
+        context, CountingProvider(catalog, context.clock), catalog, worker_count=1
+    ).run()
+    assert first.active_specs
+    assert repositories.specs.is_active(spec_id, 1) is True
+
+    rejected = await ResearchOrchestrator(
+        context, RejectingProvider(context.clock), catalog, worker_count=1
+    ).run(ResearchOptions(bump=True, keep_active_on_reject=True))
+
+    # The rejection is auditable, but the accepted baseline still screens.
+    assert rejected.counts["rejected"] == 1
+    assert repositories.specs.latest_version(spec_id) == 2
+    rejected_row = next(row for row in repositories.specs.list_all() if row.version == 2)
+    assert rejected_row.rejection_reason is not None
+    assert repositories.specs.is_active(spec_id, 1) is True
+    assert repositories.specs.is_active(spec_id, 2) is False
 
 
 async def test_worker_passes_through_a_structured_report(tmp_path: Path) -> None:

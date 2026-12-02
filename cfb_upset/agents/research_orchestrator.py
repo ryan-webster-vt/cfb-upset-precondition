@@ -34,6 +34,11 @@ class ResearchOptions:
     feature_version: str = DEFAULT_FEATURE_VERSION
     scope: str = "FBS-vs-FBS"
     min_support: int = 30
+    #: Exploratory live research should not demote a validated baseline. When
+    #: true, a bumped rejection is still stored for audit but the previous
+    #: version stays active. Ignored when the run is not bumped, because the
+    #: rejection overwrites the latest row in that case.
+    keep_active_on_reject: bool = False
 
 
 @dataclass
@@ -110,14 +115,17 @@ class ResearchOrchestrator:
         reports: dict[str, ResearchReport | None] = {}
         decisions: dict[str, GateDecision] = {}
         rejected_reasons: dict[str, str] = {}
+        provider_failures: set[str] = set()
         for attempt in attempts:
             key = attempt.candidate.key
             reports[key] = attempt.report
             if attempt.report is None:
                 rejected_reasons[key] = attempt.error or "research produced no report"
+                provider_failures.add(key)
                 continue
             if attempt.error is not None:
                 rejected_reasons[key] = attempt.error
+                provider_failures.add(key)
                 continue
             decision = gate.evaluate(attempt.report)
             if decision.accepted and decision.spec is not None:
@@ -133,6 +141,7 @@ class ResearchOrchestrator:
             rejected_reasons=rejected_reasons,
             winners=winners,
             duplicates=duplicates,
+            provider_failures=provider_failures,
             options=options,
         )
         finished_at = self.context.clock.now()
@@ -216,6 +225,7 @@ class ResearchOrchestrator:
         rejected_reasons: dict[str, str],
         winners: dict[str, str],
         duplicates: dict[str, tuple[str, str]],
+        provider_failures: set[str],
         options: ResearchOptions,
     ) -> tuple[list[CandidateResult], list[PreconditionSpec]]:
         repositories = self.context.repositories
@@ -242,11 +252,14 @@ class ResearchOrchestrator:
                     }
                 )
                 repositories.specs.save(spec, research_report=report, created_at=now)
+                notes = f"P4 research gate accepted ({decision.rule_hash[:12]})"
+                if decision.evidence_note:
+                    notes = f"{notes} · {decision.evidence_note}"
                 repositories.specs.activate_only(
                     spec_id,
                     version,
                     is_active=True,
-                    notes=f"P4 research gate accepted ({decision.rule_hash[:12]})",
+                    notes=notes,
                 )
                 active_specs.append(spec)
                 results.append(
@@ -282,6 +295,7 @@ class ResearchOrchestrator:
                 status = "rejected"
                 duplicate_of = None
 
+            previous_active = repositories.specs.active_version(spec_id)
             repositories.specs.save_rejected(
                 spec_id=spec_id,
                 version=version,
@@ -295,7 +309,31 @@ class ResearchOrchestrator:
                 min_support=candidate.min_support,
                 created_at=now,
             )
-            repositories.specs.activate_only(spec_id, None)
+            if key in provider_failures and previous_active is not None:
+                # A failed call is not a finding: keep the last good version
+                # active and record the failure only as an audit row.
+                repositories.specs.activate_only(
+                    spec_id,
+                    previous_active,
+                    is_active=True,
+                    notes=f"kept active: research failed at v{version}",
+                )
+            elif (
+                options.keep_active_on_reject
+                and previous_active is not None
+                and previous_active != version
+            ):
+                # Exploratory live research is an optional evidence upgrade, not
+                # a replacement for the baseline. The rejection is persisted for
+                # audit, but the last accepted version remains screenable.
+                repositories.specs.activate_only(
+                    spec_id,
+                    previous_active,
+                    is_active=True,
+                    notes=f"kept active: research rejected at v{version}",
+                )
+            else:
+                repositories.specs.activate_only(spec_id, None)
             results.append(
                 CandidateResult(
                     candidate_key=key,

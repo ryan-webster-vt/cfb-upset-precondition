@@ -22,9 +22,16 @@ from cfb_upset.contracts import (
 )
 from cfb_upset.domain.rules import FIELD_REGISTRY, FieldSpec
 from cfb_upset.ids import stable_hash
+from cfb_upset.research.evidence import AMERICAN_FOOTBALL, EvidenceProvider
 
 _NUMERIC_OPS = {RuleOp.GT, RuleOp.GE, RuleOp.LT, RuleOp.LE, RuleOp.BETWEEN}
 _NUMERIC_KINDS = {"number", "integer"}
+
+#: A rule that cannot fire often enough to be measured is not a usable
+#: precondition, however well supported the mechanism is.
+DEFAULT_MIN_FIRES = 100
+#: ...and a rule whose field is absent for most games cannot be screened at all.
+DEFAULT_MIN_KNOWN_SHARE = 0.25
 
 
 @dataclass(frozen=True)
@@ -36,6 +43,7 @@ class GateDecision:
     reason: str | None = None
     spec: PreconditionSpec | None = None
     rule_hash: str | None = None
+    evidence_note: str | None = None
 
     @property
     def support_score(self) -> tuple[int, int]:
@@ -84,16 +92,28 @@ class OperationalizabilityGate:
         registry: Mapping[str, FieldSpec] | None = None,
         scope: str = "FBS-vs-FBS",
         min_support: int = 30,
+        evidence: EvidenceProvider | None = None,
+        min_fires: int = DEFAULT_MIN_FIRES,
+        min_known_share: float = DEFAULT_MIN_KNOWN_SHARE,
     ) -> None:
         self.available_fields = set(available_fields)
         self.registry = registry or FIELD_REGISTRY
         self.scope = scope
         self.min_support = min_support
+        self.evidence = evidence
+        self.min_fires = min_fires
+        self.min_known_share = min_known_share
 
     def evaluate(self, report: ResearchReport) -> GateDecision:
         reason = self._rejection_reason(report)
         if reason is not None:
             return GateDecision(report=report, accepted=False, reason=reason)
+
+        evidence_note: str | None = None
+        if self.evidence is not None:
+            reason, evidence_note = self._evidence_verdict(report)
+            if reason is not None:
+                return GateDecision(report=report, accepted=False, reason=reason)
 
         rule = report.proposed_rule
         assert rule is not None  # _rejection_reason guarantees this
@@ -124,7 +144,64 @@ class OperationalizabilityGate:
             accepted=True,
             spec=spec,
             rule_hash=canonical_rule_hash(rule),
+            evidence_note=evidence_note,
         )
+
+    def _evidence_verdict(self, report: ResearchReport) -> tuple[str | None, str | None]:
+        """Check support and usability; return ``(rejection_reason, note)``."""
+
+        assert self.evidence is not None
+        rule = report.proposed_rule
+        assert rule is not None  # structural checks already ran
+
+        if not report.citations:
+            return "no citations: an unsupported rule cannot become an active spec", None
+
+        checks = self.evidence.audit(report.citations)
+        leagues = {check.league for check in checks}
+        if not leagues & AMERICAN_FOOTBALL:
+            return (
+                "no American-football source among "
+                f"{len(checks)} citations (found: {', '.join(sorted(leagues)) or 'none'})",
+                None,
+            )
+        gone = [check.url for check in checks if check.resolves is False]
+        if gone:
+            listed = ", ".join(gone[:3]) + (" …" if len(gone) > 3 else "")
+            return f"{len(gone)} citation(s) returned 404/410: {listed}", None
+
+        stats = self.evidence.rule_evidence(rule)
+        if stats.total_games and stats.known_share < self.min_known_share:
+            return (
+                f"rule field {rule.field!r} is unknown for "
+                f"{1 - stats.known_share:.0%} of dev-season games "
+                f"(known {stats.known_games}/{stats.total_games}, "
+                f"min share {self.min_known_share:.0%})",
+                None,
+            )
+        if stats.fires < self.min_fires:
+            return (
+                f"rule fires on only {stats.fires} of {stats.known_games} evaluable "
+                f"dev-season games (min {self.min_fires})",
+                None,
+            )
+        if stats.risk_difference is None or stats.risk_difference <= 0:
+            rate_true = stats.upset_rate_fires or 0.0
+            rate_false = stats.upset_rate_not or 0.0
+            signed = stats.risk_difference if stats.risk_difference is not None else float("nan")
+            return (
+                "premise fails on dev seasons: upset rate "
+                f"{rate_true:.1%} when the rule holds vs {rate_false:.1%} when it does not "
+                f"(RD {signed:+.3f})",
+                None,
+            )
+
+        league = "cfb" if "cfb" in leagues else "nfl"
+        note = (
+            f"evidence={league} · RD={stats.risk_difference:+.3f} "
+            f"on {stats.known_games} dev games ({stats.fires} fires)"
+        )
+        return None, note
 
     def _rejection_reason(self, report: ResearchReport) -> str | None:
         rule = report.proposed_rule
